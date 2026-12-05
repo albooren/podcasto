@@ -81,13 +81,21 @@ private struct CameraTiles: View {
 
     var body: some View {
         if model.studioPreviewHidden {
-            Button {
-                model.studioPreviewHidden = false
-            } label: {
-                Label("Kamera önizlemesini göster", systemImage: "video")
+            // Same place and size as the picture, so the layout does not jump.
+            VStack(spacing: 6) {
+                Image(systemName: "video.slash").font(.system(size: 18))
+                Text(model.isRecording ? "Önizleme kapalı · görüntü kaydediliyor" : "Kamera kapalı")
+                    .font(.system(size: 12))
             }
-            .buttonStyle(.borderless)
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .foregroundStyle(Theme.muted)
+            .frame(maxWidth: .infinity)
+            .frame(height: 158)
+            .background(.black)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(alignment: .topTrailing) {
+                cornerButton(systemImage: "eye", help: "Önizlemeyi aç") { model.studioPreviewHidden = false }
+            }
+            .accessibilityElement(children: .contain)
         } else {
             VStack(spacing: 8) {
                 ForEach(model.cameraTiles) { tile in
@@ -96,20 +104,25 @@ private struct CameraTiles: View {
             }
             .overlay(alignment: .topTrailing) {
                 if !model.cameraTiles.isEmpty {
-                    Button {
+                    cornerButton(systemImage: "eye.slash",
+                                 help: model.isRecording ? "Önizlemeyi kapat (görüntü kaydı sürer)" : "Kamerayı kapat") {
                         model.studioPreviewHidden = true
-                    } label: {
-                        Image(systemName: "eye.slash")
-                            .padding(6)
-                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
                     }
-                    .buttonStyle(.plain)
-                    .padding(6)
-                    .help("Önizlemeyi gizle (kamera kayıtta açık kalır)")
-                    .accessibilityLabel("Kamera önizlemesini gizle")
                 }
             }
         }
+    }
+
+    private func cornerButton(systemImage: String, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .padding(6)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+        }
+        .buttonStyle(.plain)
+        .padding(6)
+        .help(help)
+        .accessibilityLabel(help)
     }
 
     private func tileView(_ tile: CameraTile) -> some View {
