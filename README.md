@@ -47,7 +47,7 @@ Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği**
 | | |
 |---|---|
 | İşletim sistemi | macOS. Ses girişi CoreAudio, izin kontrolü AVFoundation ile yapılıyor. Başka platformda denenmedi. |
-| Rust | 1.89 veya üstü (edition 2024, `File::try_lock`) |
+| Rust | **1.89** veya üstü. Bu minimum sürüm test edildi: 1.89.0'da tüm testler geçiyor. 1.88 derleyemiyor, çünkü `File::try_lock` o sürümde henüz kararlı değil. `Cargo.toml` içinde `rust-version = "1.89"` olarak tanımlı. |
 | Mikrofon izni | Kaydı başlatan uygulamanın izni gerekir. CLI için bu, kullandığınız terminal uygulamasıdır (Terminal, iTerm, VS Code…). |
 
 ## Kurulum
@@ -260,6 +260,7 @@ docs/superpowers/plans/       uygulama planı
 
 ```sh
 cargo test                                   # tüm testler
+cargo +1.89.0 test --locked                  # minimum Rust sürümünde
 cargo clippy --all-targets -- -D warnings    # uyarı kalmamalı
 cargo fmt --check
 ```
@@ -303,6 +304,21 @@ Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/u
 6. **Aynı oda kurulumları:** Tek bir ses kartı, birden fazla kamera (yakın planlar ve genel plan), otomatik kamera geçişi.
 7. **Masaüstü arayüzü:** Host stüdyosu, konuk ekranı ve bekleme odası.
 
+## Katkı
+
+Hata bildirimleri ve pull request'ler memnuniyetle karşılanır. Göndermeden önce şunların hepsi temiz geçmeli:
+
+```sh
+cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
+```
+
+Kod Rust 1.89 ile derlenmeye devam etmeli. Daha yeni bir dil veya kütüphane özelliği gerekiyorsa `rust-version`'ı ve bu README'yi birlikte güncelleyin.
+
 ## Lisans
 
-Henüz bir lisans belirlenmedi. Depo şimdilik private.
+İki lisanstan birini seçerek kullanabilirsiniz:
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+Aksi açıkça belirtilmedikçe, bu projeye dahil edilmek üzere gönderdiğiniz her katkı, Apache-2.0 lisansında tanımlandığı şekliyle, ek koşul olmadan yukarıdaki iki lisansla lisanslanmış sayılır.

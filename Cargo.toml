@@ -4,6 +4,9 @@ members = ["crates/recorder", "apps/podcasto-cli"]
 
 [workspace.package]
 edition = "2024"
+# Verified: 1.89.0 passes `cargo test --locked`; 1.88 lacks stable `File::try_lock`.
+rust-version = "1.89"
 version = "0.1.0"
-license = "UNLICENSED"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/albooren/podcasto"
 publish = false
