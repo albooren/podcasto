@@ -14,6 +14,7 @@ pub mod invite;
 pub mod net;
 pub mod proto;
 pub mod tls;
+pub mod transfer;
 
 use std::collections::VecDeque;
 
