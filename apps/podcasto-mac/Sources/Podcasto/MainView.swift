@@ -39,7 +39,16 @@ struct MainView: View {
             // A newly connected interface shows up when the user comes back to the app.
             if !model.isRecording { model.refreshDevices() }
             refreshRecordings()
+            updatePreview()
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            updatePreview()
+        }
+        // The camera preview runs only while the studio page is in front.
+        .onAppear(perform: updatePreview)
+        .onDisappear { model.setPreviewShown(false) }
+        .onChange(of: nav.page) { _, _ in updatePreview() }
+        .onChange(of: join.holdsCamera) { _, _ in updatePreview() }
         .onChange(of: model.isRecording) { _, _ in refreshRecordings() }
         .onChange(of: model.interrupted) { _, _ in refreshRecordings() }
         .onChange(of: model.sessionsRoot) { _, _ in refreshRecordings() }
@@ -75,6 +84,11 @@ struct MainView: View {
             RecordingsPage(model: model, room: room, merge: merge, recordings: recordings,
                            refresh: refreshRecordings)
         }
+    }
+
+    private func updatePreview() {
+        // Not while a guest session has the camera open: one camera, one owner.
+        model.setPreviewShown(nav.page == .studio && NSApp.isActive && !join.holdsCamera)
     }
 
     private func refreshRecordings() {

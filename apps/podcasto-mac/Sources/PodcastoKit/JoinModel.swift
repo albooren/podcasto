@@ -80,6 +80,10 @@ public final class JoinModel: ObservableObject {
         self.video.onFailure = { [weak self] reason in self?.videoFailed(reason) }
     }
 
+    /// The guest's camera is open (video box ticked, or a take still recording video); the
+    /// studio does not open its own preview then.
+    public var holdsCamera: Bool { videoConsent || videoRecording }
+
     /// Ticking the video box opens the camera for the preview; unticking closes it. The
     /// room learns the choice at once (it applies to takes that start afterwards).
     public func setVideoConsent(_ on: Bool) async {

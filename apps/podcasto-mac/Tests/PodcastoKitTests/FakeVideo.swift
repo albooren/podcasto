@@ -19,8 +19,11 @@ final class FakeVideo: VideoRecorderAPI {
         return cameraList
     }
 
+    /// Held until it finishes: the preview open is still waiting (e.g. on the permission prompt).
+    var previewHold: Task<Void, Never>?
     func openPreview(cameraID: String?, preset: VideoPreset) async throws {
         calls.append("preview \(preset.rawValue)")
+        await previewHold?.value
         if let previewError { throw previewError }
     }
 

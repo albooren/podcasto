@@ -33,14 +33,8 @@ struct StudioPage: View {
                     ChannelsPanel(model: model)
                         .frame(maxWidth: .infinity)
                     VStack(spacing: 14) {
-                        if model.isRecording {
-                            ForEach(Array(model.previewSessions.enumerated()), id: \.offset) { _, session in
-                                CameraPreview(session: session)
-                                    .frame(height: 158)
-                                    .background(.black)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .accessibilityLabel("Kamera önizlemesi")
-                            }
+                        if model.videoPreset != .off || model.isRecording {
+                            CameraTiles(model: model)
                         }
                         if room.isOpen {
                             GuestSummary(room: room) { nav.page = .invite }
@@ -55,6 +49,76 @@ struct StudioPage: View {
             }
             .padding(16)
         }
+    }
+}
+
+/// The cameras before and during the take, with a button to hide them (remembered).
+private struct CameraTiles: View {
+    @ObservedObject var model: StudioModel
+
+    var body: some View {
+        if model.studioPreviewHidden {
+            Button {
+                model.studioPreviewHidden = false
+            } label: {
+                Label("Kamera önizlemesini göster", systemImage: "video")
+            }
+            .buttonStyle(.borderless)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            VStack(spacing: 8) {
+                ForEach(model.cameraTiles) { tile in
+                    tileView(tile)
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if !model.cameraTiles.isEmpty {
+                    Button {
+                        model.studioPreviewHidden = true
+                    } label: {
+                        Image(systemName: "eye.slash")
+                            .padding(6)
+                            .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(6)
+                    .help("Önizlemeyi gizle (kamera kayıtta açık kalır)")
+                    .accessibilityLabel("Kamera önizlemesini gizle")
+                }
+            }
+        }
+    }
+
+    private func tileView(_ tile: CameraTile) -> some View {
+        let height: CGFloat = model.cameraTiles.count > 1 ? 120 : 158
+        return ZStack(alignment: .bottomLeading) {
+            if let session = tile.session, tile.problem == nil {
+                CameraPreview(session: session)
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: "video.slash")
+                    Text(tile.problem ?? "Kamera açılıyor…")
+                        .font(.system(size: 11))
+                        .multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(Theme.muted)
+                .padding(10)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Text(tile.title)
+                .font(.system(size: 11, weight: .medium))
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                .padding(6)
+        }
+        .frame(height: height)
+        .frame(maxWidth: .infinity)
+        .background(.black)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Kamera: \(tile.title)\(tile.problem.map { ", \($0)" } ?? "")")
     }
 }
 

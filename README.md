@@ -120,6 +120,7 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 
 Soldaki kenar çubuğunda dört sayfa var; üstteki kayıt başlığı ve düğmeleri her sayfada görünür:
 - **Stüdyo:** girişler, kameralar, kayıt sağlığı, işaretler; kayıt bitince özet ve birleştirme. Oda açıksa konukların kısa özeti de burada görünür.
+  - **Kamera önizlemesi:** Görüntü kaydı açıksa (Ayarlar'da 1080p ya da 4K) kameralar kayıttan önce de görünür. Kadraj ve ışık kayıttan önce kontrol edilebilir. Stüdyo düzeninde birden çok kamera varsa her biri adıyla görünür ("Deniz · Kamera B"); bağlı olmayan kamera "Kamera bulunamadı" der. Kamera yalnızca Stüdyo sayfası açıkken ve uygulama öndeyken açıktır. Kayıt başlayınca aynı kamera kesintisiz kayda geçer. Köşedeki göz düğmesi önizlemeyi gizler; seçim hatırlanır ve kayıttaki kamerayı etkilemez. Bu Mac'ten konuk olarak bir oturuma katılırken ve görüntü kutusu işaretliyken stüdyo önizlemesi açılmaz; kamerayı o sırada konuk oturumu kullanır.
 - **Konuk davet et:** oda, davet bağlantısı ve konuk kontrolleri.
 - **Davete katıl:** başka bir host'un oturumuna konuk olarak katılma. Oturum sürerken başka sayfaya geçmek görüşmeyi ve kaydı etkilemez.
 - **Kayıtlar:** kayıt klasöründeki bütün kayıtlar, en yenisi üstte, durumlarıyla: *Yarım kaldı* (**Onar**), *Kayıt tamam* (**Birleştir**), *Birleştirildi*, *Kayıt başarısız*. Kenar çubuğundaki sayı yarım kalan kayıtları gösterir.
