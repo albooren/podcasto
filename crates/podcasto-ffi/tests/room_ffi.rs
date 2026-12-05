@@ -70,7 +70,7 @@ fn find(events: &[Value], ty: &str) -> Option<Value> {
 
 fn setup(root: &std::path::Path) -> (Host, Guest, u64) {
     let mut out: *mut c_char = ptr::null_mut();
-    let cfg = json!({ "bind": "127.0.0.1:0", "title": "Bölüm 9" });
+    let cfg = json!({ "bind": "127.0.0.1:0", "title": "Bölüm 9", "min_free_bytes": 0 });
     let h = unsafe { podcasto_room_host_start(c(&cfg).as_ptr(), &mut out) };
     let info = take(out);
     assert!(!h.is_null(), "{info}");
@@ -255,4 +255,53 @@ fn guest_mute_command_reaches_host() {
     });
     assert_eq!(guest.poll()["muted"], true);
     assert!(guest.cmd(json!({ "cmd": "dance" }))["error"].is_string());
+}
+
+#[test]
+fn guest_take_lands_in_the_host_session_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (guest_root, host_dir) = (tmp.path().join("guest"), tmp.path().join("host session"));
+    let (host, guest, pid) = setup(&guest_root);
+    host.cmd(json!({ "cmd": "start_recording", "session_id": "s3", "dir": host_dir }));
+    let dir = wait("guest recording", || {
+        guest.poll()["recording"]["dir"].as_str().map(str::to_owned)
+    });
+    let mut gseen = Vec::new();
+    wait("upload under way", || {
+        let v = guest.poll();
+        gseen.extend(v["events"].as_array().unwrap().clone());
+        (v["pending"] == true).then_some(())
+    });
+    thread::sleep(Duration::from_millis(600));
+    host.cmd(json!({ "cmd": "stop_recording" }));
+    let mut hseen = Vec::new();
+    let done = wait("transfer done at host", || {
+        hseen.extend(host.events());
+        hseen
+            .iter()
+            .find(|e| e["type"] == "guest_transfer" && e["state"] == "done")
+            .cloned()
+    });
+    assert_eq!(done["participant_id"], pid);
+    let landed = host_dir.join("konuklar").join(format!("{pid:02} Deniz"));
+    for file in ["track-01-deniz.wav", "session.json"] {
+        assert_eq!(
+            std::fs::read(landed.join(file)).unwrap(),
+            std::fs::read(std::path::Path::new(&dir).join(file)).unwrap(),
+            "{file}"
+        );
+    }
+    let progress = wait("guest sees done", || {
+        let v = guest.poll();
+        gseen.extend(v["events"].as_array().unwrap().clone());
+        (v["pending"] == false && v["transfer"]["done"] == true).then(|| v["transfer"].clone())
+    });
+    assert_eq!(
+        progress["acked_bytes"], progress["total_bytes"],
+        "{progress}"
+    );
+    assert!(
+        gseen.iter().any(|e| e["type"] == "transfer_progress"),
+        "{gseen:?}"
+    );
 }
