@@ -54,7 +54,7 @@ private let encoder: JSONEncoder = {
 }()
 
 /// Takes ownership of a string from the library, frees it, and decodes it.
-private func take<T: Decodable>(_ type: T.Type, _ pointer: UnsafeMutablePointer<CChar>?) throws -> T {
+func take<T: Decodable>(_ type: T.Type, _ pointer: UnsafeMutablePointer<CChar>?) throws -> T {
     guard let pointer else { throw EngineError.malformed("null") }
     let data = Data(String(cString: pointer).utf8)
     podcasto_string_free(pointer)

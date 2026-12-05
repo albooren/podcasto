@@ -1,0 +1,81 @@
+import CPodcasto
+import Foundation
+
+/// One track of the delivery package and where it was placed.
+public struct MergeSource: Codable, Equatable, Sendable {
+    public var file: String
+    public var person: String
+    public var offsetMs: Double
+    public var driftPpm: Double
+    /// `yüksek`, `orta` or `düşük`.
+    public var confidence: String
+    /// `reference` (the host's tracks), `clock` or `wall_clock`.
+    public var method: String
+    public var uncertaintyMs: Double?
+    public var gapsS: [[Double]]
+
+    public init(file: String, person: String, offsetMs: Double, driftPpm: Double, confidence: String,
+                method: String, uncertaintyMs: Double?, gapsS: [[Double]]) {
+        self.file = file
+        self.person = person
+        self.offsetMs = offsetMs
+        self.driftPpm = driftPpm
+        self.confidence = confidence
+        self.method = method
+        self.uncertaintyMs = uncertaintyMs
+        self.gapsS = gapsS
+    }
+}
+
+public struct MergeLoudness: Codable, Equatable, Sendable {
+    public var gainDb: Double
+    public var limitedByPeak: Bool
+    public var lufsAfter: Double?
+    public var truePeakAfterDb: Double?
+
+    public init(gainDb: Double, limitedByPeak: Bool, lufsAfter: Double?, truePeakAfterDb: Double?) {
+        self.gainDb = gainDb
+        self.limitedByPeak = limitedByPeak
+        self.lufsAfter = lufsAfter
+        self.truePeakAfterDb = truePeakAfterDb
+    }
+}
+
+/// What `podcasto_merge` wrote to `teslim/`.
+public struct MergeReport: Codable, Equatable, Sendable {
+    public var dir: String
+    public var lengthS: Double
+    public var sources: [MergeSource]
+    /// Guests or files left out, ready to show.
+    public var problems: [String]
+    public var loudness: MergeLoudness
+    public var lufsTarget: Double
+    public var truePeakTarget: Double
+
+    public init(dir: String, lengthS: Double, sources: [MergeSource], problems: [String],
+                loudness: MergeLoudness, lufsTarget: Double, truePeakTarget: Double) {
+        self.dir = dir
+        self.lengthS = lengthS
+        self.sources = sources
+        self.problems = problems
+        self.loudness = loudness
+        self.lufsTarget = lufsTarget
+        self.truePeakTarget = truePeakTarget
+    }
+}
+
+/// Merges a finished take. Blocking: call it off the main thread.
+public protocol MergeAPI: Sendable {
+    func merge(dir: URL, lufs: Double, truePeak: Double) throws -> MergeReport
+}
+
+public struct FFIMerge: MergeAPI {
+    public init() {}
+
+    public func merge(dir: URL, lufs: Double, truePeak: Double) throws -> MergeReport {
+        let config: [String: Any] = ["dir": dir.path, "lufs": lufs, "true_peak": truePeak]
+        let data = try JSONSerialization.data(withJSONObject: config)
+        let text = String(decoding: data, as: UTF8.self)
+        return try take(MergeReport.self, podcasto_merge(text))
+    }
+}

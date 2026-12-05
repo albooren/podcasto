@@ -66,6 +66,8 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     private var transfers: [UInt32: [String: GuestTransferStatus]] = [:]
     /// Takes in the order they started, to show the oldest one still arriving.
     private var sessionOrder: [String] = []
+    /// Guest names seen in this room, kept after a guest leaves.
+    private var names: [UInt32: String] = [:]
 
     public init(factory: any RoomFactory = FFIRoomFactory(),
                 makeAudio: @escaping LiveAudioMaker = { LiveAudio(transport: $0) }) {
@@ -105,7 +107,15 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         statuses = [:]
         offlineSince = [:]
         transfers = [:]
+        names = [:]
         sessionOrder = []
+    }
+
+    /// Guests with a take whose files have not all arrived, including ones who left.
+    public var pendingTransferNames: [String] {
+        transfers.filter { $0.value.values.contains { $0.state != "done" } }
+            .keys.sorted()
+            .map { names[$0] ?? "Konuk \($0)" }
     }
 
     /// Some guest's files for the current take have not all been verified yet.
@@ -158,6 +168,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
                 default: break
                 }
             }
+            for p in participants { names[p.participantId] = p.name }
             guests = participants.map { row($0, now: now) }
         } catch {
             errorMessage = error.localizedDescription
