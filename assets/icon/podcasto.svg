@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="Podcasto">
+  <!-- macOS icon grid: 1024 canvas, 824 rounded square -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="#16181D"/>
+  <!-- P with a recording dot; translated to centre the glyph optically -->
+  <g transform="translate(-31 0)">
+    <rect x="318" y="262" width="100" height="500" rx="50" fill="#F4F4F2"/>
+    <path d="M368 312 H556 A162 162 0 0 1 556 636 H368" fill="none" stroke="#F4F4F2" stroke-width="100"/>
+    <circle cx="556" cy="474" r="62" fill="#FF4D3D"/>
+  </g>
+</svg>

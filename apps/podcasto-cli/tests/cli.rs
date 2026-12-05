@@ -321,3 +321,12 @@ fn zero_synthetic_channels_is_rejected() {
     assert_eq!(out.status.code(), Some(2), "{}", text(&out));
     assert!(!dir.exists());
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn binary_embeds_info_plist_with_microphone_usage() {
+    let bytes = std::fs::read(env!("CARGO_BIN_EXE_podcasto")).unwrap();
+    let contains = |needle: &str| bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
+    assert!(contains("<string>com.alperenkisi.podcasto</string>"));
+    assert!(contains("NSMicrophoneUsageDescription"));
+}

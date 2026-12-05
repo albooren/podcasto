@@ -1,4 +1,8 @@
-# Podcasto
+<p align="center">
+  <img src="assets/icon/podcasto-256.png" width="128" height="128" alt="Podcasto ikonu: kayıt noktalı P harfi">
+</p>
+
+<h1 align="center">Podcasto</h1>
 
 macOS için Rust ile yazılmış, çok kanallı bir podcast kayıt uygulaması.
 
@@ -46,11 +50,33 @@ Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği**
 
 | | |
 |---|---|
-| İşletim sistemi | macOS. Ses girişi CoreAudio, izin kontrolü AVFoundation ile yapılıyor. Başka platformda denenmedi. |
-| Rust | **1.89** veya üstü. Bu minimum sürüm test edildi: 1.89.0'da tüm testler geçiyor. 1.88 derleyemiyor, çünkü `File::try_lock` o sürümde henüz kararlı değil. `Cargo.toml` içinde `rust-version = "1.89"` olarak tanımlı. |
+| İşletim sistemi | macOS 11 veya üstü; Apple silicon ve Intel. Ses girişi CoreAudio, izin kontrolü AVFoundation ile yapılıyor. İmzalı sürüm macOS 11 hedefiyle derleniyor, ama yalnızca geliştirme Mac'inde denendi. Başka platform desteklenmiyor. |
+| Rust (kaynaktan derlerken) | **1.89** veya üstü. Bu minimum sürüm test edildi: 1.89.0'da tüm testler geçiyor. 1.88 derleyemiyor, çünkü `File::try_lock` o sürümde henüz kararlı değil. `Cargo.toml` içinde `rust-version = "1.89"` olarak tanımlı. |
 | Mikrofon izni | Kaydı başlatan uygulamanın izni gerekir. CLI için bu, kullandığınız terminal uygulamasıdır (Terminal, iTerm, VS Code…). |
 
 ## Kurulum
+
+### İmzalı sürüm (önerilen)
+
+`Podcasto-<sürüm>.dmg` tek bir universal dosya içerir: Apple silicon ve Intel Mac'lerin ikisinde de çalışır. Dosya Developer ID ile imzalı ve Apple tarafından onaylanmış (notarized); Gatekeeper uyarısı vermeden açılır.
+
+1. DMG'yi açın.
+2. `podcasto` dosyasını `PATH` içindeki bir klasöre kopyalayın:
+   ```sh
+   sudo mkdir -p /usr/local/bin
+   sudo cp /Volumes/Podcasto-*/podcasto /usr/local/bin/
+   podcasto --version
+   ```
+3. İlk kayıtta macOS, terminal uygulamanız için mikrofon izni ister.
+
+İmzayı kendiniz kontrol etmek isterseniz:
+
+```sh
+codesign -dvv /usr/local/bin/podcasto   # Authority=Developer ID Application: …
+spctl --assess --type open --context context:primary-signature -v Podcasto-*.dmg   # accepted, Notarized Developer ID
+```
+
+### Kaynaktan
 
 ```sh
 git clone git@github.com:albooren/podcasto.git
@@ -251,10 +277,36 @@ crates/recorder/              kayıt kütüphanesi
   src/error.rs                RecorderError
   tests/pipeline.rs           motor uçtan uca testleri
 apps/podcasto-cli/            `podcasto` komut satırı aracı
+  build.rs                    ikili dosyaya gömülen Info.plist
   tests/cli.rs                gerçek ikili dosyayla testler (SIGKILL/SIGTERM dahil)
+assets/icon/                  ikon: podcasto.svg (ana çizim), AppIcon.icns, PNG
+packaging/                    imza entitlement'ları
+scripts/release.sh            imzalı ve notarized universal DMG
 claudedocs/ux-tasarim.html    UX tasarımı: akışlar, durum makinesi, edge case'ler
 docs/superpowers/plans/       uygulama planı
 ```
+
+## İmzalı sürüm üretmek
+
+[`scripts/release.sh`](scripts/release.sh) şu adımları sırayla yapar:
+
+1. **Derleme:** `aarch64` ve `x86_64` için ayrı ayrı derler, `lipo` ile tek bir universal dosyada birleştirir. Derleme hedefi macOS 11.
+2. **İmza:** Dosyayı Developer ID ile imzalar. İmzada hardened runtime ve Apple'ın güvenli zaman damgası bulunur. Mikrofon için [`packaging/podcasto.entitlements`](packaging/podcasto.entitlements) eklenir: hardened runtime bu izin olmadan mikrofon sesini engeller.
+3. **Kontrol:** Team ID'si olmayan ya da mikrofon iznini taşımayan bir dosya yayınlanmaz.
+4. **Paket:** Podcasto ikonlu bir DMG oluşturur ve imzalar.
+5. **Notarization ve damga:** DMG'yi Apple'a onaya gönderir (`notarytool`) ve onay damgasını DMG'ye işler (`stapler`). Böylece DMG internet bağlantısı olmadan da doğrulanabilir.
+6. **Doğrulama:** Gatekeeper değerlendirmesini çalıştırır ve SHA-256 özetini yazar.
+
+```sh
+DEVELOPER_ID="Developer ID Application: Ad Soyad (TEAMID)" \
+NOTARY_PROFILE=<xcrun notarytool store-credentials ile kaydettiğiniz profil> \
+scripts/release.sh
+# Çıktı: dist/Podcasto-<sürüm>.dmg ve .sha256
+```
+
+Bunun için bir Apple Developer Program üyeliği, Keychain'de "Developer ID Application" sertifikası ve bir notarytool profili gerekir.
+
+İkili dosyanın içine bir `Info.plist` gömülür ([`apps/podcasto-cli/build.rs`](apps/podcasto-cli/build.rs)). Bu dosya `com.alperenkisi.podcasto` paket kimliğini ve mikrofon kullanım açıklamasını taşır.
 
 ## Geliştirme
 
