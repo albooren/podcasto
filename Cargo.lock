@@ -1000,6 +1000,7 @@ name = "podcasto-ffi"
 version = "0.1.0"
 dependencies = [
  "recorder",
+ "room",
  "serde",
  "serde_json",
  "tempfile",
@@ -1227,6 +1228,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "hex",
+ "libc",
  "percent-encoding",
  "quinn",
  "rand 0.9.5",

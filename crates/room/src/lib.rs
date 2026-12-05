@@ -11,6 +11,7 @@ pub mod clock;
 pub mod guest;
 pub mod host;
 pub mod invite;
+pub mod net;
 pub mod proto;
 pub mod tls;
 
