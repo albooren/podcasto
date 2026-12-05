@@ -42,6 +42,9 @@ struct StartConfig {
     /// One per channel, or empty for the defaults. An empty label becomes `chN`.
     #[serde(default)]
     labels: Vec<String>,
+    /// Input channels to record (1-based); empty records every channel.
+    #[serde(default)]
+    channels: Vec<u16>,
     #[serde(default)]
     allow_silence: bool,
     /// The app records video for this take too (`session.json` promises `video.json`).
@@ -126,6 +129,7 @@ fn start_recording(config_json: &str) -> Result<(PodcastoRecorder, Value), Strin
         out_dir: cfg.out_dir,
         title: cfg.title.filter(|t| !t.trim().is_empty()),
         labels,
+        channels: cfg.channels,
         silence_timeout: if cfg.allow_silence {
             None
         } else {

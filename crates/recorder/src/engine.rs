@@ -34,6 +34,8 @@ pub struct RecordConfig {
     pub remote: Option<RemoteInfo>,
     /// One label per channel; empty means `ch1..chN`.
     pub labels: Vec<String>,
+    /// Input channels to record (1-based, any order); empty records every channel.
+    pub channels: Vec<u16>,
     /// Ring buffer length between the audio callback and the writer.
     pub ring_seconds: f32,
     /// How often track headers and the manifest are brought up to date on disk.
@@ -53,6 +55,7 @@ impl Default for RecordConfig {
             title: None,
             remote: None,
             labels: Vec::new(),
+            channels: Vec::new(),
             ring_seconds: 2.0,
             flush_interval: Duration::from_secs(1),
             silence_timeout: Some(Duration::from_secs(3)),
@@ -125,7 +128,14 @@ fn ensure_empty_dir(dir: &Path) -> Result<(), RecorderError> {
     Ok(())
 }
 
-fn track_specs(labels: &[String], channels: u16) -> Result<Vec<TrackSpec>, RecorderError> {
+fn track_specs(
+    labels: &[String],
+    channels: u16,
+    chosen: &[u16],
+) -> Result<Vec<TrackSpec>, RecorderError> {
+    if let Some(&channel) = chosen.iter().find(|&&c| c == 0 || c > channels) {
+        return Err(RecorderError::NoSuchChannel { channel, channels });
+    }
     let channels_usize = usize::from(channels);
     if !labels.is_empty() && labels.len() != channels_usize {
         return Err(RecorderError::LabelCount {
@@ -134,6 +144,7 @@ fn track_specs(labels: &[String], channels: u16) -> Result<Vec<TrackSpec>, Recor
         });
     }
     Ok((1..=channels)
+        .filter(|index| chosen.is_empty() || chosen.contains(index))
         .map(|index| {
             let label = labels
                 .get(usize::from(index) - 1)
@@ -191,7 +202,7 @@ impl Recorder {
         source: Box<dyn AudioSource>,
         cfg: RecordConfig,
     ) -> Result<Recorder, RecorderError> {
-        let specs = track_specs(&cfg.labels, source.channels())?;
+        let specs = track_specs(&cfg.labels, source.channels(), &cfg.channels)?;
         let created_dir = !cfg.out_dir.exists();
         ensure_empty_dir(&cfg.out_dir)?;
         let dir = cfg.out_dir.clone();
@@ -210,7 +221,7 @@ impl Recorder {
         specs: Vec<TrackSpec>,
     ) -> Result<Recorder, StartFailure> {
         let channels = source.channels();
-        let tracks = TrackSet::create(&cfg.out_dir, &specs)?;
+        let tracks = TrackSet::create_for_input(&cfg.out_dir, &specs, usize::from(channels))?;
         let manifest = SessionManifest {
             format_version: 1,
             title: cfg.title.clone(),

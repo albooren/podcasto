@@ -65,6 +65,25 @@ fn start_status_marker_stop_roundtrip() {
 }
 
 #[test]
+fn start_records_only_the_chosen_channels() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("s");
+    let (h, started) = start(json!({
+        "out_dir": dir, "synthetic": 4, "labels": ["mikrofon", "", "", ""], "channels": [1]
+    }));
+    assert!(!h.is_null(), "{started}");
+    assert_eq!(started["channels"], 4);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(take(unsafe { podcasto_stop(h) })["state"], "finished");
+    let wavs: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".wav"))
+        .collect();
+    assert_eq!(wavs, ["track-01-mikrofon.wav"]);
+}
+
+#[test]
 fn start_reports_error_json() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("keep.txt"), b"x").unwrap();

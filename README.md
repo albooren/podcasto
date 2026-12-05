@@ -113,7 +113,7 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 └──────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-1. Bölüm adını yazın, giriş aygıtını seçin, kanallara ad verin (ör. "Sen", "Çağrı").
+1. Bölüm adını yazın, giriş aygıtını seçin, kanallara ad verin (ör. "Sen", "Çağrı"). Kaydetmek istemediğiniz kanalların kutusunu kaldırın; örneğin Scarlett 2i2 4th Gen 4 kanal gösterir, ikisi bilgisayar sesinin geri döngüsüdür (loopback). Seçim her aygıt için hatırlanır; kaydedilen dosyalar kanal numarasını korur (`track-01-…`, `track-03-…`).
 2. **Kaydı başlat** (⌘R). Üstteki kırmızı ışık yalnızca kayıt sürerken yanar.
 3. Önemli anları **⌘M** ile işaretleyin; işaretin notunu kayıt sürerken yazabilirsiniz.
 4. Durdurmak için düğmeyi **1 saniye basılı tutun**. Yanlışlıkla tıklama kaydı durdurmaz.

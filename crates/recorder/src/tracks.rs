@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::RecorderError;
-use crate::convert::deinterleave_into;
+use crate::convert::deinterleave_picked;
 use crate::repair::{lock_exclusive, trim_wav};
 
 /// Session sample rate; every track is written at this rate.
@@ -69,6 +69,10 @@ pub struct TrackSet {
     writers: Vec<Writer>,
     paths: Vec<PathBuf>,
     scratch: Vec<Vec<i32>>,
+    /// Samples per incoming frame (the input's channel count).
+    stride: usize,
+    /// Position in an incoming frame of each track's channel.
+    picks: Vec<usize>,
     frames_written: u64,
 }
 
@@ -76,6 +80,16 @@ impl TrackSet {
     /// Creates every track file and locks it against `repair` while recording; fails
     /// without touching anything if one already exists.
     pub fn create(dir: &Path, specs: &[TrackSpec]) -> Result<TrackSet, RecorderError> {
+        Self::create_for_input(dir, specs, specs.len())
+    }
+
+    /// Like [`TrackSet::create`] for an input `input_channels` wide, of which only the
+    /// channels named by the specs' `index` are written.
+    pub fn create_for_input(
+        dir: &Path,
+        specs: &[TrackSpec],
+        input_channels: usize,
+    ) -> Result<TrackSet, RecorderError> {
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: SAMPLE_RATE,
@@ -97,25 +111,27 @@ impl TrackSet {
         }
         Ok(TrackSet {
             scratch: vec![Vec::new(); writers.len()],
+            stride: input_channels,
+            picks: specs.iter().map(|s| usize::from(s.index) - 1).collect(),
             writers,
             paths,
             frames_written: 0,
         })
     }
 
-    /// Writes interleaved frames (one sample per track per frame).
+    /// Writes interleaved frames (one sample per input channel per frame).
     pub fn write_interleaved(&mut self, data: &[f32]) -> Result<(), RecorderError> {
-        let channels = self.writers.len();
-        if channels == 0 {
+        let stride = self.stride;
+        if stride == 0 || self.writers.is_empty() {
             return Ok(());
         }
-        deinterleave_into(data, channels, &mut self.scratch);
+        deinterleave_picked(data, stride, &self.picks, &mut self.scratch);
         for (writer, samples) in self.writers.iter_mut().zip(&self.scratch) {
             for &s in samples {
                 writer.write_sample(s)?;
             }
         }
-        self.frames_written += (data.len() / channels) as u64;
+        self.frames_written += (data.len() / stride) as u64;
         Ok(())
     }
 

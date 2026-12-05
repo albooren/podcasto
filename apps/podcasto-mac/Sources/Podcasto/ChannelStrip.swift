@@ -36,6 +36,10 @@ struct ChannelsPanel: View {
                         get: { model.labels.indices.contains(index) ? model.labels[index] : "" },
                         set: { if model.labels.indices.contains(index) { model.labels[index] = $0 } }
                     ),
+                    record: Binding(
+                        get: { model.recordChannels.indices.contains(index) ? model.recordChannels[index] : true },
+                        set: { if model.recordChannels.indices.contains(index) { model.recordChannels[index] = $0 } }
+                    ),
                     reading: model.meters.indices.contains(index) ? model.meters[index] : MeterReading(),
                     editable: !model.isRecording
                 )
@@ -63,28 +67,35 @@ private struct DevicePicker: View {
 struct ChannelStrip: View {
     let number: Int
     @Binding var label: String
+    @Binding var record: Bool
     let reading: MeterReading
     let editable: Bool
 
     var body: some View {
         HStack(spacing: 12) {
-            Text("Kanal \(number)")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.muted)
-                .frame(width: 58, alignment: .leading)
+            Toggle(isOn: $record) {
+                Text("Kanal \(number)")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.muted)
+            }
+            .toggleStyle(.checkbox)
+            .frame(width: 78, alignment: .leading)
+            .disabled(!editable)
+            .help(record ? "Bu kanal kaydedilir" : "Bu kanal kaydedilmez")
             TextField("Ad (ör. Sen)", text: $label)
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 150)
-                .disabled(!editable)
+                .disabled(!editable || !record)
             LevelMeter(reading: reading)
                 .frame(height: 12)
+                .opacity(record ? 1 : 0.4)
             Text(reading.level <= MeterBallistics.floor ? "−∞" : String(format: "%.0f dB", reading.level))
                 .font(.system(size: 11, design: .monospaced))
                 .foregroundStyle(reading.clipped ? Theme.record : Theme.muted)
                 .frame(width: 48, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Kanal \(number) \(label)")
+        .accessibilityLabel("Kanal \(number) \(label)\(record ? "" : ", kaydedilmiyor")")
         .accessibilityValue(reading.clipped ? "Kırpılma" : String(format: "%.0f desibel", reading.level))
     }
 }

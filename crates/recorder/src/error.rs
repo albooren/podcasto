@@ -13,6 +13,8 @@ pub enum RecorderError {
     OutputDirNotEmpty(PathBuf),
     #[error("{labels} labels given for {channels} channels")]
     LabelCount { labels: usize, channels: usize },
+    #[error("channel {channel} was chosen, but the input has {channels} channels")]
+    NoSuchChannel { channel: u16, channels: u16 },
     #[error("no input device matches \"{query}\" (available: {})", available.join(", "))]
     DeviceNotFound {
         query: String,

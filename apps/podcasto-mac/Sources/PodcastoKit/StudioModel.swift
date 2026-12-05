@@ -17,6 +17,7 @@ public final class StudioModel: ObservableObject {
     public static let guestVideoMaxKey = "guestVideoMax"
     public static let cameraKey = "videoCamera"
     public static let layoutKey = "studioLayout"
+    public static let recordChannelsKey = "recordChannels"
 
     @Published public var title = ""
     @Published public private(set) var devices: [DeviceInfo] = []
@@ -25,6 +26,10 @@ public final class StudioModel: ObservableObject {
         didSet { resizeLabels() }
     }
     @Published public var labels: [String] = []
+    /// Which input channels are recorded, one per channel (remembered per input device).
+    @Published public var recordChannels: [Bool] = [] {
+        didSet { saveRecordChannels() }
+    }
     @Published public private(set) var phase: Phase = .idle
     @Published public private(set) var meters: [MeterReading] = []
     @Published public private(set) var status: RecorderStatus?
@@ -195,6 +200,31 @@ public final class StudioModel: ObservableObject {
         } else if labels.count < count {
             labels += Array(repeating: "", count: count - labels.count)
         }
+        let saved = savedRecordChannels[channelDeviceKey] ?? []
+        let chosen = Array(saved.prefix(count)) + Array(repeating: true, count: max(0, count - saved.count))
+        if recordChannels != chosen { recordChannels = chosen }
+    }
+
+    /// The device the channel choice belongs to.
+    private var channelDeviceKey: String {
+        synthetic.map { "test-\($0)" } ?? selectedDevice ?? "default"
+    }
+
+    private var savedRecordChannels: [String: [Bool]] {
+        defaults.dictionary(forKey: Self.recordChannelsKey) as? [String: [Bool]] ?? [:]
+    }
+
+    private func saveRecordChannels() {
+        guard recordChannels.count == channelCount, channelCount > 0 else { return }
+        var all = savedRecordChannels
+        all[channelDeviceKey] = recordChannels
+        defaults.set(all, forKey: Self.recordChannelsKey)
+    }
+
+    /// 1-based channels to record; empty when every channel is (the engine's default).
+    private var chosenChannels: [Int] {
+        guard recordChannels.count == channelCount, recordChannels.contains(false) else { return [] }
+        return recordChannels.indices.filter { recordChannels[$0] }.map { $0 + 1 }
     }
 
     // MARK: Recording
@@ -203,6 +233,10 @@ public final class StudioModel: ObservableObject {
         guard phase == .idle else { return }
         errorMessage = nil
         notice = nil
+        if recordChannels.count == channelCount, channelCount > 0, !recordChannels.contains(true) {
+            errorMessage = "Kaydedilecek en az bir kanal seçin."
+            return
+        }
         do {
             let dir = try engine.sessionDir(root: sessionsRoot, title: title)
             let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -212,6 +246,7 @@ public final class StudioModel: ObservableObject {
                 device: synthetic == nil ? selectedDevice : nil,
                 synthetic: synthetic,
                 labels: labels.count == channelCount ? labels : [],
+                channels: chosenChannels,
                 video: videoPreset != .off
             )
             let (info, session) = try engine.start(config)
