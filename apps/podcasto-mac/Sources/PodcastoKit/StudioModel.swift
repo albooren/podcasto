@@ -1,0 +1,238 @@
+import Combine
+import Foundation
+
+/// State and actions of the studio window. Views only read it and call its methods.
+@MainActor
+public final class StudioModel: ObservableObject {
+    public enum Phase: Equatable {
+        case idle
+        case recording
+        /// Stopped; the summary says whether it finished cleanly or failed.
+        case finished(SessionSummary)
+    }
+
+    public static let sessionsRootKey = "sessionsRoot"
+
+    @Published public var title = ""
+    @Published public private(set) var devices: [DeviceInfo] = []
+    /// Device name; nil means the system default input.
+    @Published public var selectedDevice: String? {
+        didSet { resizeLabels() }
+    }
+    @Published public var labels: [String] = []
+    @Published public private(set) var phase: Phase = .idle
+    @Published public private(set) var meters: [MeterReading] = []
+    @Published public private(set) var status: RecorderStatus?
+    @Published public private(set) var markers: [MarkerInfo] = []
+    @Published public private(set) var sessionDir: URL?
+    @Published public private(set) var recordingDevice = ""
+    @Published public private(set) var interrupted: [SessionInfo] = []
+    /// The last problem to show the user; cleared by the next successful action.
+    @Published public var errorMessage: String?
+    @Published public private(set) var notice: String?
+
+    private let engine: any EngineAPI
+    private let defaults: UserDefaults
+    private let synthetic: Int?
+    private var session: (any RecordingSession)?
+    private var ballistics: [MeterBallistics] = []
+    private var lastTick: Date?
+    private var activity: (any NSObjectProtocol)?
+
+    /// True while a recording holds off idle sleep and App Nap.
+    public var isPreventingSleep: Bool { activity != nil }
+
+    public init(engine: any EngineAPI = FFIEngine(), defaults: UserDefaults = .standard, synthetic: Int? = nil) {
+        self.engine = engine
+        self.defaults = defaults
+        self.synthetic = synthetic
+    }
+
+    // MARK: Settings
+
+    public var sessionsRoot: URL {
+        get {
+            if let path = defaults.string(forKey: Self.sessionsRootKey) {
+                return URL(fileURLWithPath: path, isDirectory: true)
+            }
+            let music = FileManager.default.urls(for: .musicDirectory, in: .userDomainMask).first
+                ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Music")
+            return music.appendingPathComponent("Podcasto", isDirectory: true)
+        }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue.path, forKey: Self.sessionsRootKey)
+        }
+    }
+
+    public var isRecording: Bool { phase == .recording }
+
+    public var channelCount: Int {
+        if let synthetic { return synthetic }
+        let device = devices.first { $0.name == selectedDevice } ?? devices.first { $0.isDefault }
+        return device?.maxChannels ?? 0
+    }
+
+    public var elapsed: String { formatElapsed(frames: status?.timelineFrames ?? 0) }
+
+    public var diskLeft: String? { status?.diskSecondsLeft.map { formatDuration(seconds: $0) } }
+
+    // MARK: Devices
+
+    public func refreshDevices() {
+        guard synthetic == nil else { return resizeLabels() }
+        do {
+            devices = try engine.devices()
+            if selectedDevice == nil || !devices.contains(where: { $0.name == selectedDevice }) {
+                selectedDevice = devices.first(where: { $0.isDefault && $0.unavailable == nil })?.name
+                    ?? devices.first(where: { $0.unavailable == nil })?.name
+            }
+            resizeLabels()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resizeLabels() {
+        let count = channelCount
+        if labels.count > count {
+            labels = Array(labels.prefix(count))
+        } else if labels.count < count {
+            labels += Array(repeating: "", count: count - labels.count)
+        }
+    }
+
+    // MARK: Recording
+
+    public func start(now: Date) {
+        guard phase == .idle else { return }
+        errorMessage = nil
+        notice = nil
+        do {
+            let dir = try engine.sessionDir(root: sessionsRoot, title: title)
+            let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let config = StartConfig(
+                outDir: dir.path,
+                title: trimmed.isEmpty ? nil : trimmed,
+                device: synthetic == nil ? selectedDevice : nil,
+                synthetic: synthetic,
+                labels: labels.count == channelCount ? labels : []
+            )
+            let (info, session) = try engine.start(config)
+            self.session = session
+            sessionDir = URL(fileURLWithPath: info.dir, isDirectory: true)
+            recordingDevice = info.device
+            ballistics = Array(repeating: MeterBallistics(), count: info.channels)
+            meters = Array(repeating: MeterReading(), count: info.channels)
+            markers = []
+            status = nil
+            lastTick = now
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "Podcasto kayıt yapıyor"
+            )
+            phase = .recording
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    /// Polls the recorder (call ~20 times a second while recording).
+    public func tick(now: Date) {
+        guard phase == .recording, let session else { return }
+        let dt = lastTick.map { max(0, now.timeIntervalSince($0)) } ?? 0
+        lastTick = now
+        do {
+            let s = try session.status()
+            status = s
+            if ballistics.count != s.levels.count {
+                ballistics = Array(repeating: MeterBallistics(), count: s.levels.count)
+            }
+            meters = s.levels.enumerated().map { i, peak in ballistics[i].update(peak: peak, dt: dt) }
+            if !s.running { stop() }
+        } catch {
+            // A failed status read says nothing about the recording itself; the writer
+            // keeps going. Only `running == false` ends a take.
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func stop() {
+        guard phase == .recording, let session else { return }
+        self.session = nil
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
+        meters = meters.map { _ in MeterReading() }
+        do {
+            phase = .finished(try session.stop())
+        } catch {
+            errorMessage = error.localizedDescription
+            phase = .finished(SessionSummary(
+                dir: sessionDir?.path ?? "", framesWritten: status?.framesWritten ?? 0,
+                droppedFrames: status?.droppedFrames ?? 0, state: .failed,
+                stopReason: error.localizedDescription, manifestError: nil))
+        }
+        scanInterrupted()
+    }
+
+    public func newRecording() {
+        guard case .finished = phase else { return }
+        phase = .idle
+        markers = []
+        meters = []
+        status = nil
+        sessionDir = nil
+        errorMessage = nil
+        refreshDevices()
+    }
+
+    // MARK: Markers
+
+    public func addMarker() {
+        guard phase == .recording, let session else { return }
+        do {
+            markers.append(try session.addMarker(""))
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func renameMarker(index: Int, label: String) {
+        guard let i = markers.firstIndex(where: { $0.index == index }) else { return }
+        markers[i].label = label
+        guard phase == .recording, let session else { return }
+        do {
+            try session.setMarkerLabel(index: index, label: label)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    // MARK: Crash recovery
+
+    /// Lists sessions left in state `recording` (the app or Mac stopped mid-recording).
+    public func scanInterrupted() {
+        do {
+            let current = sessionDir?.standardizedFileURL.path
+            interrupted = try engine.scanSessions(root: sessionsRoot).filter {
+                $0.state == .recording && !(isRecording && $0.dir == current)
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func repair(_ info: SessionInfo) {
+        do {
+            let result = try engine.repair(dir: URL(fileURLWithPath: info.dir, isDirectory: true))
+            notice = result.failures == 0
+                ? "\"\(info.title)\" onarıldı: \(formatElapsed(frames: result.frames)) ses kurtarıldı."
+                : "\"\(info.title)\" onarıldı, \(result.failures) iz okunamadı."
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        scanInterrupted()
+    }
+}

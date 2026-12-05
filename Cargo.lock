@@ -785,6 +785,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "podcasto-ffi"
+version = "0.1.0"
+dependencies = [
+ "recorder",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -823,6 +833,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "hound",
+ "libc",
  "mach2 0.8.0",
  "objc2-av-foundation",
  "rtrb",

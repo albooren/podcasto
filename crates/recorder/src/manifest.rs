@@ -23,10 +23,21 @@ pub enum SessionState {
     Failed,
 }
 
+/// A point on the session timeline that the host flagged (⌘M in the studio).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    /// Timeline frame (48 kHz) when it was added.
+    pub at_frame: u64,
+    pub label: String,
+}
+
 /// Everything later stages (sync, merge) need to know about a local recording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionManifest {
     pub format_version: u32,
+    /// Episode title given in the studio, if any.
+    #[serde(default)]
+    pub title: Option<String>,
     pub device: String,
     pub sample_rate: u32,
     pub bit_depth: u16,
@@ -43,6 +54,8 @@ pub struct SessionManifest {
     /// Device-reported glitches (non-fatal).
     #[serde(default)]
     pub xruns: u64,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
     pub state: SessionState,
     pub stop_reason: Option<String>,
 }
@@ -67,13 +80,19 @@ impl SessionManifest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests_support {
     use super::*;
-    use crate::tracks::tests::{specs, temp_dir};
+    use crate::tracks::tests::specs;
 
-    fn sample() -> SessionManifest {
+    /// A plausible two-track manifest in `state`, for tests.
+    pub(crate) fn manifest_with(state: SessionState) -> SessionManifest {
+        SessionManifest { state, ..sample() }
+    }
+
+    pub(crate) fn sample() -> SessionManifest {
         SessionManifest {
             format_version: 1,
+            title: None,
             device: "Scarlett 8i6".to_string(),
             sample_rate: 48_000,
             bit_depth: 24,
@@ -84,10 +103,18 @@ mod tests {
             dropped_frames: 0,
             gaps: Vec::new(),
             xruns: 0,
+            markers: Vec::new(),
             state: SessionState::Recording,
             stop_reason: None,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::sample;
+    use super::*;
+    use crate::tracks::tests::temp_dir;
 
     #[test]
     fn round_trips_through_disk() {

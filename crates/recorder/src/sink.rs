@@ -1,7 +1,7 @@
 //! Real-time side of the capture pipeline: the audio callback pushes
 //! interleaved frames into a lock-free ring buffer through a [`CaptureSink`].
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer, RingBuffer};
@@ -33,6 +33,13 @@ pub struct SinkStats {
     pub signal_seen: AtomicBool,
     /// Device-reported overruns/underruns (non-fatal glitches).
     pub xruns: AtomicU64,
+    /// Whole frames the writer has put in every track (published by the writer).
+    pub frames_written: AtomicU64,
+    /// Gaps the writer has filled with silence so far.
+    pub gaps_filled: AtomicU64,
+    /// Per-channel max |sample| since the last [`SinkStats::take_peaks`], as f32 bits.
+    /// Non-negative f32 values order like their bit patterns, so `fetch_max` is exact.
+    peaks: Vec<AtomicU32>,
     /// Set when the source reports an unrecoverable error.
     pub failed: AtomicBool,
     failure: Mutex<Option<String>>,
@@ -50,6 +57,16 @@ impl SinkStats {
     /// The first failure message reported, if any.
     pub fn failure_message(&self) -> Option<String> {
         self.failure.lock().ok().and_then(|slot| slot.clone())
+    }
+
+    /// Per-channel peak level (0.0–1.0+) since the previous call; resets the hold.
+    pub fn take_peaks(&self) -> Vec<f32> {
+        self.peaks
+            .iter()
+            .map(|p| f32::from_bits(p.swap(0, Ordering::AcqRel)))
+            // A driver glitch can deliver ±inf; report it as full scale (JSON has no inf).
+            .map(|peak| if peak.is_finite() { peak } else { 1.0 })
+            .collect()
     }
 
     /// Counts a device glitch. Real-time safe.
@@ -109,6 +126,14 @@ impl CaptureSink {
         if !self.stats.signal_seen.load(Ordering::Relaxed) && data.iter().any(|&x| x != 0.0) {
             self.stats.signal_seen.store(true, Ordering::Relaxed);
         }
+        for (channel, peak) in self.stats.peaks.iter().enumerate() {
+            let max = data
+                .iter()
+                .skip(channel)
+                .step_by(self.channels)
+                .fold(0.0f32, |m, x| m.max(x.abs()));
+            peak.fetch_max(max.to_bits(), Ordering::AcqRel);
+        }
         let offered = data.len() / self.channels;
         let fit = (self.producer.slots() / self.channels).min(offered);
         if fit > 0 {
@@ -152,7 +177,10 @@ pub fn capture_channel(
     let channels = channels.max(1);
     let (producer, samples) = RingBuffer::new(channels * capacity_frames.max(1));
     let (gap_producer, gaps) = RingBuffer::new(GAP_QUEUE);
-    let stats = Arc::new(SinkStats::default());
+    let stats = Arc::new(SinkStats {
+        peaks: (0..channels).map(|_| AtomicU32::new(0)).collect(),
+        ..SinkStats::default()
+    });
     let sink = CaptureSink {
         channels,
         producer,
@@ -208,6 +236,22 @@ mod tests {
         assert!(!stats.signal_seen.load(Relaxed));
         sink.push_interleaved(&[0.0, 1e-6]);
         assert!(stats.signal_seen.load(Relaxed));
+    }
+
+    #[test]
+    fn peaks_track_max_abs_per_channel_and_reset() {
+        let (mut sink, _rx, stats) = capture_channel(2, 16);
+        sink.push_interleaved(&[0.5, -0.25, -0.75, 0.1]);
+        assert_eq!(stats.take_peaks(), vec![0.75, 0.25]);
+        assert_eq!(stats.take_peaks(), vec![0.0, 0.0]);
+        sink.push_interleaved(&[f32::NAN, 0.3]);
+        assert_eq!(stats.take_peaks(), vec![0.0, 0.3]);
+        sink.push_interleaved(&[f32::INFINITY, f32::NEG_INFINITY]);
+        assert_eq!(
+            stats.take_peaks(),
+            vec![1.0, 1.0],
+            "non-finite peaks must stay JSON numbers"
+        );
     }
 
     #[test]

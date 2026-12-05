@@ -16,7 +16,7 @@ const REPORTED_RATES: [u32; 6] = [16_000, 24_000, 44_100, 48_000, 88_200, 96_000
 type RateRange = (u16, u32, u32);
 
 /// An input device as shown by `podcasto devices`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InputDeviceInfo {
     pub name: String,
     pub is_default: bool,

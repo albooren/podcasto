@@ -7,17 +7,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use recorder::RecorderError;
 use recorder::cpal_source::{CpalSource, list_input_devices};
 use recorder::engine::{RecordConfig, Recorder, SessionSummary};
-use recorder::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
-use recorder::repair::{RepairReport, repair_wav, trim_wav};
+use recorder::manifest::SessionState;
+use recorder::repair::{RECOVERED_REASON, repair_session};
 use recorder::source::{AudioSource, SyntheticSource};
 use recorder::tracks::SAMPLE_RATE;
-
-const RECOVERED_REASON: &str = "recovered after unclean shutdown";
 
 #[derive(Parser)]
 #[command(
@@ -241,20 +238,6 @@ fn print_summary(s: &SessionSummary) {
     }
 }
 
-fn track_files(dir: &Path) -> Result<Vec<PathBuf>> {
-    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .with_context(|| format!("reading {}", dir.display()))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("track-") && n.ends_with(".wav"))
-        })
-        .collect();
-    files.sort();
-    Ok(files)
-}
-
 fn file_label(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -262,86 +245,38 @@ fn file_label(path: &Path) -> String {
     )
 }
 
-/// Repairs every track it can, reporting each unreadable one instead of stopping.
-fn repair_tracks(files: &[PathBuf]) -> Result<(Vec<RepairReport>, usize)> {
-    let mut reports = Vec::new();
-    let mut failures = 0;
-    for file in files {
-        let name = file_label(file);
-        match repair_wav(file) {
-            Ok(report) if report.changed => {
-                println!(
-                    "{name}: {} → {} frames",
-                    report.header_frames, report.recovered_frames
-                );
-                reports.push(report);
-            }
-            Ok(report) => {
-                println!("{name}: ok");
-                reports.push(report);
-            }
-            Err(e @ RecorderError::SessionInProgress(_)) => bail!(e),
-            Err(e) => {
-                eprintln!("{name}: error: {e}");
-                failures += 1;
-            }
-        }
-    }
-    Ok((reports, failures))
-}
-
-/// Trims tracks that got ahead so all end on the same frame; returns that frame count
-/// and whether anything was trimmed.
-fn align_tracks(reports: &[RepairReport]) -> Result<(u64, bool)> {
-    let shortest = reports
-        .iter()
-        .map(|r| r.recovered_frames)
-        .min()
-        .unwrap_or(0);
-    let mut trimmed = false;
-    for report in reports {
-        if trim_wav(&report.file, shortest)? {
-            println!(
-                "{}: trimmed {} → {shortest} frames to align tracks",
-                file_label(&report.file),
-                report.recovered_frames
-            );
-            trimmed = true;
-        }
-    }
-    Ok((shortest, trimmed))
-}
-
 fn repair(dir: &Path) -> Result<ExitCode> {
-    let files = track_files(dir)?;
-    anyhow::ensure!(
-        !files.is_empty(),
-        "no track-*.wav files in {}",
-        dir.display()
-    );
-    let (reports, failures) = repair_tracks(&files)?;
-    anyhow::ensure!(!reports.is_empty(), "no track could be repaired");
-    let (frames, trimmed) = align_tracks(&reports)?;
-    let any_changed = trimmed || reports.iter().any(|r| r.changed);
-    if dir.join(MANIFEST_FILE).exists() {
-        let mut manifest = SessionManifest::read(dir)?;
-        if manifest.state == SessionState::Recording {
-            manifest.frames_written = frames;
-            if any_changed {
-                // Stale headers: the recorder was killed before it could finalize.
-                manifest.state = SessionState::Failed;
-                manifest.stop_reason = Some(RECOVERED_REASON.to_string());
-                println!("session.json: marked failed ({RECOVERED_REASON})");
-            } else {
-                // Every track was finalized; only the last manifest write was lost.
-                manifest.state = SessionState::Finished;
-                manifest.stop_reason = None;
-                println!("session.json: tracks were complete, marked finished");
-            }
-            manifest.write_atomic(dir)?;
+    let result = repair_session(dir)?;
+    for track in &result.tracks {
+        let name = file_label(&track.file);
+        if let Some(error) = &track.error {
+            eprintln!("{name}: error: {error}");
+        } else if track.changed {
+            println!(
+                "{name}: {} → {} frames",
+                track.header_frames, track.recovered_frames
+            );
+        } else {
+            println!("{name}: ok");
         }
     }
-    Ok(if failures > 0 {
+    for track in &result.tracks {
+        if let Some(frames) = track.trimmed_to {
+            println!(
+                "{}: trimmed {} → {frames} frames to align tracks",
+                file_label(&track.file),
+                track.recovered_frames
+            );
+        }
+    }
+    match result.state {
+        Some(SessionState::Failed) => println!("session.json: marked failed ({RECOVERED_REASON})"),
+        Some(SessionState::Finished) => {
+            println!("session.json: tracks were complete, marked finished")
+        }
+        _ => {}
+    }
+    Ok(if result.failures > 0 {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

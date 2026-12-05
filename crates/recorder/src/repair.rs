@@ -4,7 +4,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use crate::RecorderError;
+use crate::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
 
 /// What [`repair_wav`] found and did.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -187,6 +190,116 @@ pub fn trim_wav(path: &Path, frames: u64) -> Result<bool, RecorderError> {
     }
     rewrite_sizes(&mut file, path, &layout, frames * layout.block_align)?;
     Ok(true)
+}
+
+/// `session.json` stop reason after recovering a killed recording.
+pub const RECOVERED_REASON: &str = "recovered after unclean shutdown";
+
+/// What happened to one track during [`repair_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TrackOutcome {
+    pub file: PathBuf,
+    pub header_frames: u64,
+    pub recovered_frames: u64,
+    /// The header was rewritten.
+    pub changed: bool,
+    /// Shortened to this many frames so all tracks end together.
+    pub trimmed_to: Option<u64>,
+    /// The track could not be read; it was left as it was.
+    pub error: Option<String>,
+}
+
+/// Result of [`repair_session`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionRepair {
+    pub tracks: Vec<TrackOutcome>,
+    /// Frames in every repaired track.
+    pub frames: u64,
+    /// The new `session.json` state, if it was changed.
+    pub state: Option<SessionState>,
+    /// Tracks that could not be repaired.
+    pub failures: usize,
+}
+
+/// `track-*.wav` files in `dir`, sorted.
+pub fn session_track_files(dir: &Path) -> Result<Vec<PathBuf>, RecorderError> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("track-") && n.ends_with(".wav"))
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// Repairs every readable track of a session, trims them to a common length and fixes a
+/// `session.json` left in state `recording`: `failed` if a header needed repair (the
+/// recorder was killed), `finished` if the tracks were complete. Refuses a live session.
+pub fn repair_session(dir: &Path) -> Result<SessionRepair, RecorderError> {
+    let files = session_track_files(dir)?;
+    if files.is_empty() {
+        return Err(RecorderError::NoTracks(dir.to_path_buf()));
+    }
+    let mut tracks = Vec::with_capacity(files.len());
+    for file in files {
+        match repair_wav(&file) {
+            Ok(r) => tracks.push(TrackOutcome {
+                file,
+                header_frames: r.header_frames,
+                recovered_frames: r.recovered_frames,
+                changed: r.changed,
+                trimmed_to: None,
+                error: None,
+            }),
+            Err(e @ RecorderError::SessionInProgress(_)) => return Err(e),
+            Err(e) => tracks.push(TrackOutcome {
+                file,
+                header_frames: 0,
+                recovered_frames: 0,
+                changed: false,
+                trimmed_to: None,
+                error: Some(e.to_string()),
+            }),
+        }
+    }
+    let failures = tracks.iter().filter(|t| t.error.is_some()).count();
+    let frames = tracks
+        .iter()
+        .filter(|t| t.error.is_none())
+        .map(|t| t.recovered_frames)
+        .min()
+        .ok_or(RecorderError::NothingRepairable)?;
+    for track in tracks.iter_mut().filter(|t| t.error.is_none()) {
+        if trim_wav(&track.file, frames)? {
+            track.trimmed_to = Some(frames);
+        }
+    }
+    let any_changed = tracks.iter().any(|t| t.changed || t.trimmed_to.is_some());
+    let mut state = None;
+    if dir.join(MANIFEST_FILE).exists() {
+        let mut manifest = SessionManifest::read(dir)?;
+        if manifest.state == SessionState::Recording {
+            manifest.frames_written = frames;
+            if any_changed {
+                manifest.state = SessionState::Failed;
+                manifest.stop_reason = Some(RECOVERED_REASON.to_string());
+            } else {
+                manifest.state = SessionState::Finished;
+                manifest.stop_reason = None;
+            }
+            manifest.write_atomic(dir)?;
+            state = Some(manifest.state);
+        }
+    }
+    Ok(SessionRepair {
+        tracks,
+        frames,
+        state,
+        failures,
+    })
 }
 
 #[cfg(test)]

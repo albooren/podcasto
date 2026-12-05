@@ -11,9 +11,11 @@ Hedef bir **double-ender** kayıt sistemi:
 - Kayıtlar oturum sonunda host'un Mac'inde birleştirilir.
 - Uzak katılımcılar yalnızca native uygulama üzerinden katılır, tarayıcıdan katılım yok.
 
-Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği** ve onu kullanan `podcasto` komut satırı aracı.
+Bu depo şu an projenin ilk parçalarını içeriyor:
+- **Podcasto.app:** yerel kayıt için stüdyo penceresi (SwiftUI). Kanal başına seviye göstergesi, kayıt sağlığı, işaretler (⌘M), basılı tutarak durdurma, yarım kalan kayıtları onarma.
+- **Yerel kayıt çekirdeği** (Rust) ve onu kullanan `podcasto` komut satırı aracı.
 
-> **Durum:** Erken geliştirme. Yerel ses kaydı çalışıyor ve gerçek mikrofonla doğrulandı. Uzak katılım, video ve birleştirme henüz yok, bkz. [Yol haritası](#yol-haritası).
+> **Durum:** Erken geliştirme. Yerel ses kaydı çalışıyor ve CLI ile gerçek mikrofonla doğrulandı. Stüdyo uygulaması test sesiyle denendi; imzalı uygulamayla gerçek mikrofon kaydı henüz denenmedi. Uzak katılım, video ve birleştirme henüz yok, bkz. [Yol haritası](#yol-haritası).
 
 ---
 
@@ -22,7 +24,8 @@ Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği**
 - [Ne yapıyor?](#ne-yapıyor)
 - [Gereksinimler](#gereksinimler)
 - [Kurulum](#kurulum)
-- [Hızlı başlangıç](#hızlı-başlangıç)
+- [Stüdyo uygulaması](#stüdyo-uygulaması)
+- [Hızlı başlangıç (CLI)](#hızlı-başlangıç-cli)
 - [Komutlar](#komutlar)
 - [Oturum klasörü](#oturum-klasörü)
 - [Güvenilirlik](#güvenilirlik)
@@ -50,9 +53,10 @@ Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği**
 
 | | |
 |---|---|
-| İşletim sistemi | macOS 11 veya üstü; Apple silicon ve Intel. Ses girişi CoreAudio, izin kontrolü AVFoundation ile yapılıyor. İmzalı sürüm macOS 11 hedefiyle derleniyor, ama yalnızca geliştirme Mac'inde denendi. Başka platform desteklenmiyor. |
+| İşletim sistemi | Uygulama: macOS 14 veya üstü. CLI: macOS 11 veya üstü. İkisi de Apple silicon ve Intel için universal derleniyor, ama yalnızca geliştirme Mac'inde denendi. Ses girişi CoreAudio, izin kontrolü AVFoundation ile yapılıyor. Başka platform desteklenmiyor. |
 | Rust (kaynaktan derlerken) | **1.89** veya üstü. Bu minimum sürüm test edildi: 1.89.0'da tüm testler geçiyor. 1.88 derleyemiyor, çünkü `File::try_lock` o sürümde henüz kararlı değil. `Cargo.toml` içinde `rust-version = "1.89"` olarak tanımlı. |
-| Mikrofon izni | Kaydı başlatan uygulamanın izni gerekir. CLI için bu, kullandığınız terminal uygulamasıdır (Terminal, iTerm, VS Code…). |
+| Mikrofon izni | Kaydı başlatan uygulamanın izni gerekir. Podcasto.app ilk açılışta ister. CLI için bu, kullandığınız terminal uygulamasıdır (Terminal, iTerm, VS Code…). |
+| Swift (uygulamayı derlerken) | Xcode 16 veya üstü (Swift 6). |
 
 ## Kurulum
 
@@ -60,22 +64,26 @@ Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği**
 
 **[Sürümler sayfasından indirin](https://github.com/albooren/podcasto/releases)**: her sürümde DMG ve SHA-256 özeti var.
 
-`Podcasto-<sürüm>.dmg` tek bir universal dosya içerir: Apple silicon ve Intel Mac'lerin ikisinde de çalışır. Dosya Developer ID ile imzalı ve Apple tarafından onaylanmış (notarized); Gatekeeper uyarısı vermeden açılır.
+`Podcasto-<sürüm>.dmg` universal bir `Podcasto.app` içerir: Apple silicon ve Intel Mac'lerin ikisinde de çalışır. Uygulama Developer ID ile imzalı ve Apple tarafından onaylanmış (notarized); Gatekeeper uyarısı vermeden açılır.
 
-1. DMG'yi açın.
-2. `podcasto` dosyasını `PATH` içindeki bir klasöre kopyalayın:
-   ```sh
-   sudo mkdir -p /usr/local/bin
-   sudo cp /Volumes/Podcasto-*/podcasto /usr/local/bin/
-   podcasto --version
-   ```
-3. İlk kayıtta macOS, terminal uygulamanız için mikrofon izni ister.
+1. DMG'yi açın ve **Podcasto**'yu **Applications** klasörüne sürükleyin.
+2. Podcasto'yu açın. İlk açılışta macOS mikrofon izni ister.
+
+> v0.1.0 sürümünün DMG'si yalnızca komut satırı aracını içerir; uygulama sonraki sürümle gelir.
+
+Komut satırı aracı uygulamanın içindedir. `PATH`'e eklemek için:
+
+```sh
+sudo mkdir -p /usr/local/bin
+sudo ln -sf /Applications/Podcasto.app/Contents/Helpers/podcasto /usr/local/bin/podcasto
+podcasto --version
+```
 
 İmzayı kendiniz kontrol etmek isterseniz:
 
 ```sh
-codesign -dvv /usr/local/bin/podcasto   # Authority=Developer ID Application: …
-spctl --assess --type open --context context:primary-signature -v Podcasto-*.dmg   # accepted, Notarized Developer ID
+codesign -dvv /Applications/Podcasto.app   # Authority=Developer ID Application: …
+spctl --assess --type execute -v /Applications/Podcasto.app   # accepted, Notarized Developer ID
 ```
 
 ### Kaynaktan
@@ -83,13 +91,37 @@ spctl --assess --type open --context context:primary-signature -v Podcasto-*.dmg
 ```sh
 git clone git@github.com:albooren/podcasto.git
 cd podcasto
-cargo build --release
-# İkili dosya: target/release/podcasto
+scripts/bundle-app.sh          # dist/Podcasto.app (ad-hoc imzalı, bu Mac için)
+cargo build --release          # yalnızca CLI: target/release/podcasto
 ```
 
 Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `PATH`'e de kurabilirsiniz.
 
-## Hızlı başlangıç
+## Stüdyo uygulaması
+
+```
+┌ Bölüm 42: Konuk ────────── 00:42:17  ● Kayıtta · 2 kanal  [İşaret] [■ Durdurmak için basılı tut] ┐
+│ GİRİŞ                       MOTIV Mix · 2 kanal  │  KAYIT SAĞLIĞI                                │
+│ Kanal 1  [Sen   ]  ████████████████▌      −12 dB │  ● Disk          3 sa 10 dk yer var           │
+│ Kanal 2  [Çağrı ]  ███████████▌           −20 dB │  ● Kayıp örnek   0                            │
+│                                                  │  ● Boşluk        0 · Aygıt kesintisi 0        │
+│                                                  │  İŞARETLER  00:12:04 Güzel an                 │
+└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+```
+
+1. Bölüm adını yazın, giriş aygıtını seçin, kanallara ad verin (ör. "Sen", "Çağrı").
+2. **Kaydı başlat** (⌘R). Üstteki kırmızı ışık yalnızca kayıt sürerken yanar.
+3. Önemli anları **⌘M** ile işaretleyin; işaretin notunu kayıt sürerken yazabilirsiniz.
+4. Durdurmak için düğmeyi **1 saniye basılı tutun**. Yanlışlıkla tıklama kaydı durdurmaz.
+5. Bitince özet ve **Finder'da göster** çıkar.
+
+- **Kayıt yeri:** `~/Music/Podcasto/<tarih saat> <bölüm adı>/`. Ayarlar'dan (⌘,) değiştirilebilir. Klasörün içeriği CLI ile aynıdır, bkz. [Oturum klasörü](#oturum-klasörü).
+- **Kayıt sağlığı:** Kalan disk süresi (30 dakikanın altında sarı), kayıp örnekler, boşluklar ve aygıt kesintileri canlı gösterilir. Kayıt kendiliğinden durursa (izin yok, sessizlik, aygıt çıkarıldı, 4 GiB sınırı) nedeni yazılır; başarısız bir kayıt asla "tamamlandı" görünmez.
+- **Yarım kalan kayıtlar:** Uygulama ya da Mac kayıt sırasında kapanırsa, sonraki açılışta bu kayıtlar listelenir ve **Onar** ile kurtarılır (`podcasto repair` ile aynı işlem).
+- **Çıkış:** Kayıt sürerken çıkmak onay ister ve kaydı düzgün kapatır. Pencereyi kapatmak kaydı durdurmaz.
+- **Mikrofonsuz deneme:** `PODCASTO_SYNTHETIC=2 /Applications/Podcasto.app/Contents/MacOS/Podcasto` iki kanallı test sesiyle açar.
+
+## Hızlı başlangıç (CLI)
 
 ```sh
 # 1. Girişleri listele (* = sistemin varsayılan girişi)
@@ -278,11 +310,21 @@ crates/recorder/              kayıt kütüphanesi
   src/permission.rs           macOS mikrofon izni (AVFoundation)
   src/error.rs                RecorderError
   tests/pipeline.rs           motor uçtan uca testleri
+  src/disk.rs                 boş disk alanı, kalan kayıt süresi
+  src/sessions.rs             oturum klasörü adları, oturum taraması
+crates/podcasto-ffi/          uygulama için C arayüzü (JSON), include/podcasto.h
+apps/podcasto-mac/            Podcasto.app (SwiftPM, macOS 14+)
+  Sources/CPodcasto/          C modülü: başlık dosyası, Rust kütüphanesine bağlantı
+  Sources/PodcastoKit/        FFI sarmalayıcı, modeller, StudioModel, seviye göstergesi
+  Sources/Podcasto/           SwiftUI pencereleri
+  Resources/Info.plist        uygulama Info.plist'i
 apps/podcasto-cli/            `podcasto` komut satırı aracı
   build.rs                    ikili dosyaya gömülen Info.plist
   tests/cli.rs                gerçek ikili dosyayla testler (SIGKILL/SIGTERM dahil)
 assets/icon/                  ikon: podcasto.svg (ana çizim), AppIcon.icns, PNG
 packaging/                    imza entitlement'ları
+scripts/build-ffi.sh          Rust kütüphanesi (libpodcasto_ffi.a), --universal
+scripts/bundle-app.sh         dist/Podcasto.app: derleme, montaj, imza
 scripts/release.sh            imzalı ve notarized universal DMG
 claudedocs/ux-tasarim.html    UX tasarımı: akışlar, durum makinesi, edge case'ler
 docs/superpowers/plans/       uygulama planı
@@ -292,12 +334,12 @@ docs/superpowers/plans/       uygulama planı
 
 [`scripts/release.sh`](scripts/release.sh) şu adımları sırayla yapar:
 
-1. **Derleme:** `aarch64` ve `x86_64` için ayrı ayrı derler, `lipo` ile tek bir universal dosyada birleştirir. Derleme hedefi macOS 11.
-2. **İmza:** Dosyayı Developer ID ile imzalar. İmzada hardened runtime ve Apple'ın güvenli zaman damgası bulunur. Mikrofon için [`packaging/podcasto.entitlements`](packaging/podcasto.entitlements) eklenir: hardened runtime bu izin olmadan mikrofon sesini engeller.
-3. **Kontrol:** Team ID'si olmayan ya da mikrofon iznini taşımayan bir dosya yayınlanmaz.
-4. **Paket:** Podcasto ikonlu bir DMG oluşturur ve imzalar.
-5. **Notarization ve damga:** DMG'yi Apple'a onaya gönderir (`notarytool`) ve onay damgasını DMG'ye işler (`stapler`). Böylece DMG internet bağlantısı olmadan da doğrulanabilir.
-6. **Doğrulama:** Gatekeeper değerlendirmesini çalıştırır ve SHA-256 özetini yazar.
+1. **Derleme ve montaj** ([`scripts/bundle-app.sh`](scripts/bundle-app.sh)): Rust kütüphanesi, uygulama ve CLI `arm64` ve `x86_64` için derlenip universal dosyalarda birleştirilir. `Podcasto.app` oluşturulur; CLI `Contents/Helpers/podcasto` konumuna konur.
+2. **İmza:** Önce CLI, sonra uygulama Developer ID ile imzalanır: hardened runtime, güvenli zaman damgası ve mikrofon izni ([`packaging/podcasto.entitlements`](packaging/podcasto.entitlements)). Hardened runtime bu izin olmadan mikrofon sesini engeller.
+3. **Kontrol:** Team ID'si olmayan ya da mikrofon iznini taşımayan bir paket yayınlanmaz.
+4. **Uygulama onayı:** Uygulama Apple'a onaya gönderilir (`notarytool`) ve onay damgası uygulamaya işlenir (`stapler`).
+5. **DMG:** `Podcasto.app`, `Applications` kısayolu ve Podcasto birim ikonuyla DMG oluşturulur, imzalanır, onaya gönderilir ve damgalanır.
+6. **Doğrulama:** Gatekeeper değerlendirmesi çalışır ve SHA-256 özeti yazılır.
 
 ```sh
 DEVELOPER_ID="Developer ID Application: Ad Soyad (TEAMID)" \
@@ -308,7 +350,7 @@ scripts/release.sh
 
 Bunun için bir Apple Developer Program üyeliği, Keychain'de "Developer ID Application" sertifikası ve bir notarytool profili gerekir.
 
-İkili dosyanın içine bir `Info.plist` gömülür ([`apps/podcasto-cli/build.rs`](apps/podcasto-cli/build.rs)). Bu dosya `com.alperenkisi.podcasto` paket kimliğini ve mikrofon kullanım açıklamasını taşır.
+Uygulamanın paket kimliği `com.alperenkisi.podcasto`'dur. CLI'ın ikili dosyasına ayrıca bir `Info.plist` gömülür ([`apps/podcasto-cli/build.rs`](apps/podcasto-cli/build.rs)); bu dosya `com.alperenkisi.podcasto.cli` kimliğini ve mikrofon kullanım açıklamasını taşır, böylece CLI uygulamanın dışında da çalışır.
 
 ## Geliştirme
 
@@ -317,6 +359,9 @@ cargo test                                   # tüm testler
 cargo +1.89.0 test --locked                  # minimum Rust sürümünde
 cargo clippy --all-targets -- -D warnings    # uyarı kalmamalı
 cargo fmt --check
+
+scripts/build-ffi.sh                         # uygulama testlerinden önce
+(cd apps/podcasto-mac && swift test)         # Swift testleri (gerçek Rust kütüphanesiyle dahil)
 ```
 
 Testler gerçek dosya sistemi ve gerçek `podcasto` ikili dosyasıyla çalışır, ses donanımı gerektirmez. Kapsananlar:
@@ -337,7 +382,9 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 
 - **Elektrik kesintisi:** Ses verisi her checkpoint'te diske zorlanmaz (`fsync` yok). İşletim sisteminin henüz diske yazmadığı kısım kaybolabilir.
 - **Uyku:** Kayıt sırasında Mac'in uykuya geçmesi engellenmiyor.
-- **Disk alanı:** Kayıt öncesinde disk alanı kontrol edilmiyor.
+- **Disk alanı:** Uygulama kalan süreyi gösterir ve 30 dakikanın altında uyarır, ama disk dolmadan kaydı durdurmaz; disk dolarsa kayıt bir yazma hatasıyla durur.
+- **Uygulama dili:** Arayüz Türkçe, ama kayıt motorunun hata mesajları İngilizce.
+- **Uygulama arayüz testleri:** Görünüm katmanı otomatik test edilmiyor; mantık `StudioModel` testleriyle kapsanıyor.
 - **Şifreleme:** Kayıtlar diskte şifrelenmiyor.
 - **Zaman damgası hassasiyeti:** `first_callback_host_ns`, ilk callback'in çalıştığı andır, donanımın yakalama zaman damgası değildir. Cihazlar arası örnek düzeyinde hizalama için yeterli olup olmadığı ölçülmedi.
 - **Örnekleme hızı:** 48 kHz'de açılan cihazın sistem genelindeki ayarının değişip değişmediği doğrulanmadı.
@@ -356,7 +403,7 @@ Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/u
 4. **Arka planda aktarım:** Yerel kayıtlar oturum sırasında parça parça host'a yüklenir (QUIC).
 5. **Birleştirme:** Saat senkronu, çapraz korelasyon ve sürüklenme (drift) düzeltmesiyle tüm kayıtlar aynı zaman çizgisine hizalanır, ardından teslim paketi oluşturulur.
 6. **Aynı oda kurulumları:** Tek bir ses kartı, birden fazla kamera (yakın planlar ve genel plan), otomatik kamera geçişi.
-7. **Masaüstü arayüzü:** Host stüdyosu, konuk ekranı ve bekleme odası.
+7. **Masaüstü arayüzü:** Host stüdyosunun yerel kayıt kısmı hazır (Podcasto.app). Konuk ekranı ve bekleme odası uzak katılımla gelecek.
 
 ## Katkı
 
@@ -364,6 +411,7 @@ Hata bildirimleri ve pull request'ler memnuniyetle karşılanır. Göndermeden �
 
 ```sh
 cargo test && cargo clippy --all-targets -- -D warnings && cargo fmt --check
+scripts/build-ffi.sh && (cd apps/podcasto-mac && swift test)
 ```
 
 Kod Rust 1.89 ile derlenmeye devam etmeli. Daha yeni bir dil veya kütüphane özelliği gerekiyorsa `rust-version`'ı ve bu README'yi birlikte güncelleyin.

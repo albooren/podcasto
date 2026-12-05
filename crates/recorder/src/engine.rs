@@ -2,13 +2,15 @@
 //! flushes headers and the manifest periodically, and finalizes on stop or failure.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
+
 use crate::RecorderError;
-use crate::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
+use crate::manifest::{MANIFEST_FILE, Marker, SessionManifest, SessionState};
 use crate::sink::{CaptureReceiver, SinkStats, capture_channel};
 use crate::source::AudioSource;
 use crate::tracks::{BIT_DEPTH, MAX_WAV_FRAMES, SAMPLE_RATE, TrackSet, TrackSpec, track_file_name};
@@ -23,6 +25,8 @@ pub const SILENCE_REASON: &str = "no audio signal: every sample has been digital
 #[derive(Debug, Clone)]
 pub struct RecordConfig {
     pub out_dir: PathBuf,
+    /// Episode title, stored in `session.json`.
+    pub title: Option<String>,
     /// One label per channel; empty means `ch1..chN`.
     pub labels: Vec<String>,
     /// Ring buffer length between the audio callback and the writer.
@@ -39,6 +43,7 @@ impl Default for RecordConfig {
     fn default() -> Self {
         RecordConfig {
             out_dir: PathBuf::new(),
+            title: None,
             labels: Vec::new(),
             ring_seconds: 2.0,
             flush_interval: Duration::from_secs(1),
@@ -49,7 +54,7 @@ impl Default for RecordConfig {
 }
 
 /// Result of a finished recording.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionSummary {
     pub dir: PathBuf,
     pub frames_written: u64,
@@ -60,8 +65,27 @@ pub struct SessionSummary {
     pub manifest_error: Option<String>,
 }
 
+/// What a running (or self-stopped) recording looks like right now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RecorderStatus {
+    /// False once the writer has stopped on its own (failure, size limit).
+    pub running: bool,
+    /// Frames since the start, captured and dropped: the session clock.
+    pub timeline_frames: u64,
+    pub frames_written: u64,
+    pub dropped_frames: u64,
+    pub xruns: u64,
+    pub gaps: u64,
+    /// Peak level per channel since the previous status call (1.0 = full scale).
+    pub levels: Vec<f32>,
+    pub failure: Option<String>,
+}
+
 /// A running recording.
 pub struct Recorder {
+    channels: u16,
+    dir: PathBuf,
+    markers: Arc<Mutex<Vec<Marker>>>,
     source: Box<dyn AudioSource>,
     stop: Arc<AtomicBool>,
     stats: Arc<SinkStats>,
@@ -167,6 +191,7 @@ impl Recorder {
         let tracks = TrackSet::create(&cfg.out_dir, &specs)?;
         let manifest = SessionManifest {
             format_version: 1,
+            title: cfg.title.clone(),
             device: source.device_name(),
             sample_rate: SAMPLE_RATE,
             bit_depth: BIT_DEPTH,
@@ -177,6 +202,7 @@ impl Recorder {
             dropped_frames: 0,
             gaps: Vec::new(),
             xruns: 0,
+            markers: Vec::new(),
             state: SessionState::Recording,
             stop_reason: None,
         };
@@ -185,6 +211,7 @@ impl Recorder {
         let ring_frames = (cfg.ring_seconds.max(0.005) * SAMPLE_RATE as f32) as usize;
         let (sink, receiver, stats) = capture_channel(usize::from(channels), ring_frames);
         let stop = Arc::new(AtomicBool::new(false));
+        let markers = Arc::new(Mutex::new(Vec::new()));
         let writer = {
             let job = WriterJob {
                 dir: cfg.out_dir.clone(),
@@ -200,6 +227,7 @@ impl Recorder {
                 manifest,
                 stats: Arc::clone(&stats),
                 stop: Arc::clone(&stop),
+                markers: Arc::clone(&markers),
             };
             thread::Builder::new()
                 .name("podcasto-writer".to_string())
@@ -220,6 +248,9 @@ impl Recorder {
             });
         }
         Ok(Recorder {
+            channels,
+            dir: cfg.out_dir.clone(),
+            markers,
             source,
             stop,
             stats,
@@ -230,6 +261,64 @@ impl Recorder {
     /// True once the source or the writer reported an unrecoverable error.
     pub fn is_failed(&self) -> bool {
         self.stats.failed.load(Ordering::Acquire)
+    }
+
+    /// A snapshot for meters and health displays. Reading resets the level hold.
+    pub fn status(&self) -> RecorderStatus {
+        let captured = self.stats.frames_captured.load(Ordering::Relaxed);
+        let dropped = self.stats.dropped_frames.load(Ordering::Relaxed);
+        RecorderStatus {
+            running: self.is_running(),
+            timeline_frames: captured + dropped,
+            frames_written: self.stats.frames_written.load(Ordering::Acquire),
+            dropped_frames: dropped,
+            xruns: self.stats.xruns.load(Ordering::Relaxed),
+            gaps: self.stats.gaps_filled.load(Ordering::Relaxed),
+            levels: self.stats.take_peaks(),
+            failure: self.stats.failure_message(),
+        }
+    }
+
+    /// Flags the current moment; saved in `session.json` at the next checkpoint.
+    /// Returns the marker's index (for [`Recorder::set_marker_label`]) and the marker.
+    pub fn add_marker(&self, label: &str) -> (usize, Marker) {
+        let marker = Marker {
+            at_frame: self.status_position(),
+            label: label.to_string(),
+        };
+        let mut markers = self.lock_markers();
+        markers.push(marker.clone());
+        (markers.len() - 1, marker)
+    }
+
+    /// Renames the marker at `index` (in the order they were added).
+    pub fn set_marker_label(&self, index: usize, label: &str) -> Result<(), RecorderError> {
+        let mut markers = self.lock_markers();
+        let marker = markers
+            .get_mut(index)
+            .ok_or(RecorderError::NoSuchMarker(index))?;
+        marker.label = label.to_string();
+        Ok(())
+    }
+
+    fn lock_markers(&self) -> std::sync::MutexGuard<'_, Vec<Marker>> {
+        // A panic while holding this lock leaves plain data behind; keep using it.
+        self.markers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn status_position(&self) -> u64 {
+        self.stats.frames_captured.load(Ordering::Relaxed)
+            + self.stats.dropped_frames.load(Ordering::Relaxed)
+    }
+
+    /// Input channels being recorded (one track each).
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// The session directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// False once the writer has stopped on its own (failure, size limit or panic).
@@ -262,6 +351,7 @@ struct WriterJob {
     manifest: SessionManifest,
     stats: Arc<SinkStats>,
     stop: Arc<AtomicBool>,
+    markers: Arc<Mutex<Vec<Marker>>>,
 }
 
 impl WriterJob {
@@ -329,6 +419,20 @@ impl WriterJob {
         self.manifest.frames_written = self.tracks.frames_written();
         self.manifest.dropped_frames = self.stats.dropped_frames.load(Ordering::Relaxed);
         self.manifest.xruns = self.stats.xruns.load(Ordering::Relaxed);
+        self.manifest.markers = self
+            .markers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+    }
+
+    fn publish_progress(&self) {
+        self.stats
+            .frames_written
+            .store(self.tracks.frames_written(), Ordering::Release);
+        self.stats
+            .gaps_filled
+            .store(self.manifest.gaps.len() as u64, Ordering::Relaxed);
     }
 
     /// Track headers must reach disk; a manifest write failure is retried next time.
@@ -352,6 +456,7 @@ impl WriterJob {
             let stopping =
                 self.stop.load(Ordering::Acquire) || self.stats.failed.load(Ordering::Acquire);
             self.drain()?;
+            self.publish_progress();
             if stopping || self.limit_reached {
                 return Ok(());
             }
@@ -369,6 +474,7 @@ impl WriterJob {
 
     fn run(mut self) -> Result<SessionSummary, RecorderError> {
         let loop_result = self.record_loop();
+        self.publish_progress();
         if let Err(e) = &loop_result {
             self.stats.fail(e.to_string());
         }
