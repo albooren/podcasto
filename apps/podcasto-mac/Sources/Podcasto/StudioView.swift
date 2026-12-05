@@ -1,3 +1,4 @@
+import AVFoundation
 import PodcastoKit
 import SwiftUI
 
@@ -41,6 +42,11 @@ struct StudioView: View {
         .foregroundStyle(Theme.text)
         .preferredColorScheme(.dark)
         .task {
+            if PodcastoApp.syntheticChannels == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
+                // Ask before the first recording: while the system prompt is open the input
+                // only delivers silence, which the recorder would report as a failure.
+                _ = await AVCaptureDevice.requestAccess(for: .audio)
+            }
             model.refreshDevices()
             model.scanInterrupted()
         }
@@ -86,12 +92,8 @@ private struct HeaderBar: View {
                     model.start(now: Date())
                 } label: {
                     Label("Kaydı başlat", systemImage: "record.circle")
-                        .font(.system(size: 13, weight: .bold))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(Theme.record)
+                .buttonStyle(RecordButtonStyle())
                 .disabled(model.channelCount == 0)
                 .keyboardShortcut("r", modifiers: .command)
             }

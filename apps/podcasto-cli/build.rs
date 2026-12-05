@@ -5,7 +5,7 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-const BUNDLE_ID: &str = "com.alperenkisi.podcasto";
+const BUNDLE_ID: &str = "com.alperenkisi.podcasto.cli";
 const MIC_USAGE: &str =
     "Podcasto records each input channel of your microphone or audio interface to its own file.";
 

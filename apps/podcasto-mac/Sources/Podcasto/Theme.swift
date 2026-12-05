@@ -42,9 +42,24 @@ extension View {
 struct SectionTitle: View {
     let text: String
     var body: some View {
-        Text(text.uppercased())
+        Text(text.uppercased(with: Locale(identifier: "tr_TR")))
             .font(.system(size: 11, weight: .semibold))
             .tracking(0.6)
             .foregroundStyle(Theme.muted)
+    }
+}
+
+/// The red record button of the design; keeps its colour when the window is inactive.
+struct RecordButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .bold))
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Theme.record.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(.white)
+            .opacity(isEnabled ? 1 : 0.4)
     }
 }

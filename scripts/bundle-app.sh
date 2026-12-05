@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Builds dist/Podcasto.app: the SwiftUI studio (Apple silicon + Intel) with the Rust
+# recorder linked in and the `podcasto` command-line tool in Contents/Helpers.
+#
+#   scripts/bundle-app.sh                       # ad-hoc signed, for this Mac
+#   SIGN_IDENTITY="Developer ID Application: …" SIGN_TIMESTAMP=1 scripts/bundle-app.sh
+set -euo pipefail
+
+APP_NAME="Podcasto"
+BUNDLE_ID="com.alperenkisi.podcasto"
+CLI_ID="com.alperenkisi.podcasto.cli"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+PKG="${ROOT}/apps/podcasto-mac"
+DIST="${ROOT}/dist"
+APP="${DIST}/${APP_NAME}.app"
+ENTITLEMENTS="${ROOT}/packaging/podcasto.entitlements"
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+cd "${ROOT}"
+
+VERSION="$(cargo metadata --no-deps --format-version 1 \
+    | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "podcasto-cli"))')"
+
+require_archs() {
+    local archs
+    archs="$(lipo -archs "$1")"
+    for arch in arm64 x86_64; do
+        [[ " ${archs} " == *" ${arch} "* ]] || { echo "error: $1 lacks ${arch} (has: ${archs})" >&2; exit 1; }
+    done
+}
+
+echo "==> Rust recorder library (universal)"
+"${ROOT}/scripts/build-ffi.sh" --universal
+
+echo "==> Command-line tool (universal, macOS 11+)"
+BINS=()
+for target in "${TARGETS[@]}"; do
+    MACOSX_DEPLOYMENT_TARGET=11.0 cargo build --release --locked -p podcasto-cli --target "${target}"
+    BINS+=("target/${target}/release/podcasto")
+done
+
+echo "==> Studio app (universal, macOS 14+)"
+SWIFT_ARGS=(-c release --arch arm64 --arch x86_64 --package-path "${PKG}")
+swift build "${SWIFT_ARGS[@]}"
+BIN="$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)/${APP_NAME}"
+[[ -x "${BIN}" ]] || { echo "error: built app executable not found at ${BIN}" >&2; exit 1; }
+
+echo "==> Assembling ${APP}"
+rm -rf "${APP}"
+mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Helpers" "${APP}/Contents/Resources"
+cp "${BIN}" "${APP}/Contents/MacOS/${APP_NAME}"
+lipo -create -output "${APP}/Contents/Helpers/podcasto" "${BINS[@]}"
+sed "s/__VERSION__/${VERSION}/g" "${PKG}/Resources/Info.plist" > "${APP}/Contents/Info.plist"
+cp "${ROOT}/assets/icon/AppIcon.icns" "${APP}/Contents/Resources/AppIcon.icns"
+cp "${ROOT}/LICENSE-MIT" "${ROOT}/LICENSE-APACHE" "${APP}/Contents/Resources/"
+plutil -lint "${APP}/Contents/Info.plist"
+require_archs "${APP}/Contents/MacOS/${APP_NAME}"
+require_archs "${APP}/Contents/Helpers/podcasto"
+
+echo "==> Signing with ${SIGN_IDENTITY} (hardened runtime, microphone entitlement)"
+if [[ "${SIGN_TIMESTAMP:-0}" == "1" ]]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
+sign() { codesign --force --options runtime ${TIMESTAMP} --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "$@"; }
+# Inside-out: the nested tool first, then the bundle.
+sign --identifier "${CLI_ID}" "${APP}/Contents/Helpers/podcasto"
+sign --identifier "${BUNDLE_ID}" "${APP}"
+codesign --verify --deep --strict --verbose=2 "${APP}"
+codesign -d --entitlements - "${APP}" 2>/dev/null | grep -q "device.audio-input" \
+    || { echo "error: microphone entitlement missing from the app" >&2; exit 1; }
+"${APP}/Contents/Helpers/podcasto" --version >/dev/null
+
+echo "Built: ${APP} (${VERSION})"

@@ -34,9 +34,11 @@ struct HealthPanel: View {
 
     private enum Level { case ok, warn }
 
+    private var hasData: Bool { model.status != nil }
+
     private func row(_ name: String, _ value: String, level: Level) -> some View {
         HStack {
-            Circle().fill(level == .ok ? Theme.ok : Theme.warn).frame(width: 7, height: 7)
+            Circle().fill(!hasData ? Theme.track : level == .ok ? Theme.ok : Theme.warn).frame(width: 7, height: 7)
             Text(name)
             Spacer()
             Text(value).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.muted)
