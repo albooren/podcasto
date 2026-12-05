@@ -15,7 +15,7 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 - **Podcasto.app:** yerel kayıt için stüdyo penceresi (SwiftUI). Kanal başına seviye göstergesi, kayıt sağlığı, işaretler (⌘M), basılı tutarak durdurma, yarım kalan kayıtları onarma.
 - **Yerel kayıt çekirdeği** (Rust) ve onu kullanan `podcasto` komut satırı aracı.
 
-> **Durum:** Erken geliştirme. Yerel ses kaydı çalışıyor ve CLI ile gerçek mikrofonla doğrulandı. Stüdyo uygulaması test sesiyle denendi; imzalı uygulamayla gerçek mikrofon kaydı henüz denenmedi. Uzak katılım, video ve birleştirme henüz yok, bkz. [Yol haritası](#yol-haritası).
+> **Durum:** Erken geliştirme. Yerel ses kaydı çalışıyor ve CLI ile gerçek mikrofonla doğrulandı. Stüdyo uygulaması test sesiyle denendi; imzalı uygulamayla gerçek mikrofon kaydı henüz denenmedi. Uzak katılım, aktarım, birleştirme ve yerel video kaydı eklendi; bunlar otomatik testlerle ve tek Mac üzerinde denendi, iki gerçek Mac ve gerçek kamerayla denenmedi. Bkz. [Bilinen sınırlar](#bilinen-sınırlar) ve [Yol haritası](#yol-haritası).
 
 ---
 
@@ -27,6 +27,7 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 - [Stüdyo uygulaması](#stüdyo-uygulaması)
 - [Uzak katılım](#uzak-katılım)
 - [Birleştirme](#birleştirme)
+- [Video](#video)
 - [Hızlı başlangıç (CLI)](#hızlı-başlangıç-cli)
 - [Komutlar](#komutlar)
 - [Oturum klasörü](#oturum-klasörü)
@@ -218,6 +219,33 @@ Belirsizlik, en iyi gidiş-dönüş süresinin yarısı ile zaman işaretlerinin
 **Karışım:** `karisim.wav` tüm izlerin toplamıdır. Kazanç, hedef ses yüksekliğine (varsayılan -16 LUFS) ve tepe sınırına (-1 dBTP) göre ayarlanır, ikisinden düşük olan seçilir. Sınırlayıcı (limiter) yoktur; tepe sınırı kazancı belirlediyse rapor bunu söyler. Hedefler Ayarlar'dan değişir.
 
 **Eksikler:** Dosyaları henüz gelmeyen ya da kaydı düzgün kapanmamış konuklar pakete girmez ve satır olarak listelenir. Birleştir yine çalışır; dosyalar gelince yeniden birleştirmek eski paketin yerine yenisini yazar.
+
+**Zaman çizgisi:** Paket ayrıca `proje.fcpxml` içerir (FCPXML 1.10, Final Cut Pro ve DaVinci Resolve için). Hizalanmış WAV'lar ve herkesin görüntü parçaları kendi şeritlerinde, kare ızgarasına oturmuş zamanlarla yer alır. Görüntü dosyaları kopyalanmaz, yerinden başvurulur; oturum klasörünü taşırsanız proje dosyası onları bulamaz.
+
+## Video
+
+Her Mac kendi kamerasını yerelde kaydeder; görüntü canlı görüşmede taşınmaz, kayıt asla ağa bağlı değildir.
+
+**Kalite:** Ayarlar'dan seçilir: `4K` (3840×2160, yaklaşık 30 Mbit/s, kişi başı saatte ~13,5 GB), `1080p` (yaklaşık 10 Mbit/s, ~4,5 GB) ya da `Kapalı` (varsayılan). Kamera bu kaliteyi veremiyorsa altındaki en iyi biçim kullanılır. Kare hızı 30 fps'e kilitlenir (kamera vermiyorsa en yakını). Mac donanımda HEVC kodlayabiliyorsa HEVC, değilse H.264. Kalan disk süresi görüntüyü de hesaba katar. Host konuklar için bir üst sınır da belirler (varsayılan 1080p); konuk daha düşüğünü seçebilir.
+
+**Konuğun ayrı onayı:** Bekleme odasında ikinci bir kutu vardır, varsayılan olarak boştur: "Görüntüm de bu cihazda kaydedilsin ve host'a gönderilsin." İşaretlenmeden kamera hiç açılmaz, önizleme de dahil. Host bunu açamaz. Konuk kayıt sırasında **Görüntü kaydını durdur** diyebilir: o anki parça hemen kapanır, sonra o ana kadarki görüntü için **Sakla** ya da **Sil** sorulur. Silinen parçalar konuğun Mac'inden silinir ve gönderilmez. Host listede "Görüntü: kapattı 00:23:10" görür.
+
+**Görüntü sesi asla durdurmaz:** Kamera çıkarılırsa, kodlayıcı ya da disk hatası olursa yalnızca görüntü durur ve nedeni gösterilir; ses kaydı sürer.
+
+**Dosyalar:**
+```
+2026-12-05 19.30 Bölüm 9/
+  video-01-000.mov      5 dakikalık parçalar, tamamlanınca yeniden adlandırılır
+  video-01-001.mov
+  video.json            kamera, boyut, fps, kodek, durum; her parça için ilk ve son
+                        karenin yakalanma zamanı (ses işaretleriyle aynı saat), kare ve
+                        düşen kare sayısı
+```
+Parça gizli bir adla yazılır ve tamamlanınca adlandırılır; çökme en çok açık olan parçayı kaybettirir. Görüntü sözü verilen bir kayıtta kamera hiç açılamazsa da `video.json` yazılır, nedeniyle.
+
+**Aktarım sırası:** Önce sesler, sonra `session.json`, sonra görüntü parçaları, en son `video.json`. Görüntü yalnızca o Mac'te kayıt yokken gönderilir; bir sonraki kaydın canlı görüşmesiyle yarışmaz. Host önce "Ses teslim alındı ✓ · görüntü geliyor", görüntü de bitince "Teslim alındı ✓" gösterir. Birleştirme ses gelmişse uyarmaz, görüntü sonra gelirse yeniden birleştirilebilir. Ev bağlantısında saatlerce sürebilir; uygulama kapanırsa yarım kalan gönderim kaldığı yerden devam etmez (ayrılırken uyarılır).
+
+**Birleştirmede:** Her parçanın ilk karesi, o kişinin kendi ses zaman çizgisine, oradan sesin hizalamasıyla host'un zaman çizgisine çevrilir. Dudak senkronu yalnızca o kişinin Mac'ine bağlıdır. Rapor kişi başına görüntüyü listeler; söz verilip gelmeyen, durmuş ya da geri çekilmiş görüntü sorun satırı olarak yazılır.
 
 ## Hızlı başlangıç (CLI)
 
@@ -438,12 +466,15 @@ crates/merge/                 birleştirme: hizalama, drift düzeltme, teslim pa
   src/resample.rs             pencereli sinc ile yeniden örnekleme
   src/loudness.rs             EBU R128 ses yüksekliği ve gerçek tepe (ebur128)
   src/package.rs              teslim/ klasörü, rapor
+  src/video.rs                görüntü parçalarının zaman çizgisindeki yeri
+  src/fcpxml.rs               proje.fcpxml (Final Cut Pro / DaVinci Resolve)
 crates/podcasto-ffi/          uygulama için C arayüzü (JSON), include/podcasto.h
   src/room.rs                 oda tutamaçları, konuğun komutla başlayan yerel kaydı
 apps/podcasto-mac/            Podcasto.app (SwiftPM, macOS 14+)
   Sources/CPodcasto/          C modülü: başlık dosyası, Rust kütüphanesine bağlantı
   Sources/PodcastoKit/        FFI sarmalayıcı, modeller, StudioModel, seviye göstergesi,
-                              RoomModel / JoinModel, canlı ses (Opus, jitter tamponu)
+                              RoomModel / JoinModel, canlı ses (Opus, jitter tamponu),
+                              kamera (VideoCapture, SegmentWriter, video.json)
   Sources/Podcasto/           SwiftUI pencereleri
   Resources/Info.plist        uygulama Info.plist'i
 apps/podcasto-cli/            `podcasto` komut satırı aracı
@@ -523,14 +554,15 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 - **Uzak katılım ağı:** NAT geçişi ve aracı sunucu yok. Konuk host'un UDP portuna doğrudan bağlanır: aynı ağda, Tailscale gibi bir VPN üzerinden ya da yönlendirilmiş bir portla. macOS güvenlik duvarı ilk odada gelen bağlantılara izin isteyebilir.
 - **Canlı ses:** Görüşme sistemin varsayılan aygıtlarını kullanır; ses kartıyla kayıt yapan bir host, görüşme için de o kartı Sistem Ayarları'nda varsayılan yapmalıdır. Canlı ses motoru otomatik test edilmiyor (codec, tampon ve karıştırma test ediliyor); uçtan uca ağ akışı Rust testleriyle doğrulanıyor.
 - **Konuk işaretleri:** Host'un işaretleri konuk kaydına eklendiği anda yazılır; sonradan yazılan not konuğa gitmez.
+- **Video:** Görüşmede canlı görüntü yok; konuk yalnızca kendi önizlemesini, host konuğun görüntü durumunu görür. Kamera yakalama (AVCaptureSession, biçim seçimi, kare hızı kilidi) otomatik test edilmiyor, çünkü testte kamera açmak izin ister ya da takılır; parça yazıcı sentetik karelerle test ediliyor. Gerçek kamerayla uzun kayıt ve parça sınırlarında kare kaybı denenmedi. `proje.fcpxml` yalnızca yapısal olarak (XML, kare ızgarası, URL'ler) doğrulandı; Final Cut Pro ya da DaVinci Resolve'a aktarılarak denenmedi. 29,97 fps kameralar 30 fps ızgaraya yerleşir, kurgu programı uyarlar.
 - **Aktarımın sürdürülmesi:** Uygulama yeniden açıldığında ya da oda kapandığında yarım kalan aktarım devam etmez; dosyalar konuğun Mac'inde kalır ve elle gönderilir.
 
 ## Yol haritası
 
 Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/ux-tasarim.html) dosyasında. Bu depodaki kayıt çekirdeği ilk adım. Sıradaki büyük parçalar:
 
-1. **Uzak katılım (native uygulama):** Sesli katılım hazır, bkz. [Uzak katılım](#uzak-katılım). Görüntü (4K) video aşamasıyla gelecek.
-2. **Ses ve görüntü için ayrı onay:** Katılımcı, görüntüsünün kaydedilmesini istemeden görüntülü görüşebilir.
+1. **Uzak katılım (native uygulama):** Sesli katılım hazır, bkz. [Uzak katılım](#uzak-katılım).
+2. **Video ve ayrı onay:** Yerel 4K/1080p kayıt, konuğun ayrı görüntü onayı ve FCPXML hazır, bkz. [Video](#video). Görüşmede canlı görüntü sonraki sürümde.
 3. **Host denetimleri:**
    - Herkesi sustur; kayıttan veya kurgudan çıkar.
    - Kamera kapat; talkback, solo, işaret koyma.
