@@ -345,6 +345,7 @@ public final class StudioModel: ObservableObject {
         let plan: PlannedCamera
         let recorder: any VideoRecorderAPI
         let bytesPerSecond: Double
+        let settings: VideoSettings
     }
 
     /// The layout's cameras: each records on its own; one failing stops only itself.
@@ -378,7 +379,8 @@ public final class StudioModel: ObservableObject {
                 }
                 switch await recorder.start(dir: dir, preset: preset, cameraID: cam.cameraID, index: cam.index) {
                 case .recording(let s):
-                    rig.append(RigCamera(plan: cam, recorder: recorder, bytesPerSecond: Double(s.bitrate) / 8))
+                    rig.append(RigCamera(plan: cam, recorder: recorder, bytesPerSecond: Double(s.bitrate) / 8,
+                                         settings: s))
                 case .failed(let reason):
                     failures.append("\(cam.name): \(reason)")
                 }
@@ -391,7 +393,10 @@ public final class StudioModel: ObservableObject {
                 videoText = "Görüntü kaydı yok: " + failures.joined(separator: " · ")
             } else {
                 let count = failures.isEmpty ? "\(rig.count)" : "\(rig.count)/\(plan.count)"
-                videoText = (["Görüntü kaydediliyor · \(count) kamera · \(preset.title)"] + failures)
+                // Cameras that fell back below the preset, with their real size.
+                let smaller = rig.filter { $0.settings.sizeTitle(preset: preset) != preset.title }
+                    .map { "\($0.plan.name) \($0.settings.sizeTitle(preset: preset))" }
+                videoText = (["Görüntü kaydediliyor · \(count) kamera · \(preset.title)"] + smaller + failures)
                     .joined(separator: " · ")
             }
         }

@@ -58,6 +58,15 @@ final class StudioLayoutTests: XCTestCase {
                        "an extra seat without a camera changes nothing")
     }
 
+    func testSameLabelOnTwoChannelsKeepsEachPersonsCamera() throws {
+        let same = ["Mic", "Mic"]
+        let l = layout([.init(camera: "a"), .init(camera: "b")], wide: nil)
+        let plan = l.plan(labels: same, cameras: cameras)
+        let json = try JSONSerialization.jsonObject(with: l.layoutFile(labels: same, plan: plan)) as! [String: Any]
+        let people = json["people"] as! [[String: Any]]
+        XCTAssertEqual(people.map { $0["camera"] as? Int }, [1, 2])
+    }
+
     func testTwoShotNamesBothPeople() throws {
         let l = layout([.init(camera: "a"), .init(camera: "a")], wide: nil)
         let plan = l.plan(labels: labels, cameras: cameras)
@@ -108,6 +117,8 @@ final class StudioCamerasTests: XCTestCase {
     var engine: FakeEngine!
     var defaults: UserDefaults!
     var made: [FakeVideo] = []
+    /// Start outcome per camera (in start order); the default fails the second camera.
+    var outcomes: [Int: VideoStartOutcome] = [1: .failed("Kamera açılamadı.")]
     var model: StudioModel!
     var root: URL!
 
@@ -121,7 +132,7 @@ final class StudioCamerasTests: XCTestCase {
         model = StudioModel(engine: engine, defaults: defaults, synthetic: 2, video: primary,
                             makeCamera: { [unowned self] in
                                 let v = FakeVideo()
-                                if made.count == 1 { v.outcome = .failed("Kamera açılamadı.") }
+                                if let outcome = outcomes[made.count] { v.outcome = outcome }
                                 made.append(v)
                                 return v
                             })
@@ -159,6 +170,19 @@ final class StudioCamerasTests: XCTestCase {
         model.refreshDevices()
         XCTAssertEqual(primary.camerasCalls, before + 1)
         XCTAssertEqual(model.availableCameras.map(\.id), ["a", "b", "c"])
+    }
+
+    func testCameraBelowThePresetIsNamedWithItsSize() async {
+        let full = VideoSettings(camera: "C", width: 3840, height: 2160, fps: 30, codec: .hevc, bitrate: 30_000_000)
+        outcomes = [0: .recording(VideoSettings(camera: "A", width: 1280, height: 720, fps: 30, codec: .hevc,
+                                                bitrate: 30_000_000)),
+                    1: .recording(full)]
+        model.videoPreset = .fourK
+        model.layout = StudioLayout(seats: [.init(camera: "a", consent: true), .init(camera: "c", consent: true)],
+                                    wide: nil, recordWide: true, delays: [:])
+        model.start(now: Date())
+        await model.settleVideo()
+        XCTAssertEqual(model.videoText, "Görüntü kaydediliyor · 2 kamera · 4K · Kamera A 1280×720")
     }
 
     func testLayoutPersists() {

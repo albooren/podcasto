@@ -136,7 +136,11 @@ public struct StudioLayout: Codable, Equatable, Sendable {
     public func layoutFile(labels: [String], plan: [PlannedCamera]) throws -> Data {
         let people: [[String: Any]] = labels.indices.map { i in
             let name = Self.name(labels, i)
-            let camera = plan.first { $0.role == "close" && $0.people.contains(name) }?.index
+            // By the seat's own camera, not by name: two channels may share a label.
+            let seat = i < seats.count ? seats[i] : Seat()
+            let camera = seat.consent
+                ? plan.first { $0.role == "close" && $0.cameraID == seat.camera }?.index
+                : nil
             return ["track": i + 1, "name": name, "camera": camera.map { $0 as Any } ?? NSNull()]
         }
         let cams: [[String: Any]] = plan.map { c in
