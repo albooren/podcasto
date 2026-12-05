@@ -4,6 +4,8 @@
 pub mod clock;
 pub mod convert;
 pub mod error;
+pub mod repair;
 pub mod sink;
+pub mod tracks;
 
 pub use error::RecorderError;

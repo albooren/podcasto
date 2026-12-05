@@ -1,0 +1,187 @@
+//! Rewrites WAV headers after an unclean shutdown so every whole frame on disk is readable.
+
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+
+use crate::RecorderError;
+
+/// What [`repair_wav`] found and did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairReport {
+    pub file: PathBuf,
+    /// Frames the header claimed before repair.
+    pub header_frames: u64,
+    /// Whole frames on disk, now described by the header.
+    pub recovered_frames: u64,
+    /// Whether the file was modified.
+    pub changed: bool,
+}
+
+struct Layout {
+    riff_size: u32,
+    block_align: u64,
+    data_start: u64,
+    data_size: u32,
+}
+
+fn invalid(path: &Path, reason: &str) -> RecorderError {
+    RecorderError::InvalidWav {
+        path: path.to_path_buf(),
+        reason: reason.to_string(),
+    }
+}
+
+fn read_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+fn read_layout(file: &mut File, path: &Path, len: u64) -> Result<Layout, RecorderError> {
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head)
+        .map_err(|_| invalid(path, "file is shorter than a RIFF header"))?;
+    if &head[0..4] != b"RIFF" || &head[8..12] != b"WAVE" {
+        return Err(invalid(path, "missing RIFF/WAVE signature"));
+    }
+    let riff_size = read_u32(&head[4..8]);
+    let mut pos = 12u64;
+    let mut block_align = None;
+    while pos + 8 <= len {
+        let mut chunk = [0u8; 8];
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut chunk)?;
+        let size = read_u32(&chunk[4..8]);
+        match &chunk[0..4] {
+            b"fmt " => {
+                if size < 16 {
+                    return Err(invalid(path, "fmt chunk too short"));
+                }
+                let mut fmt = [0u8; 16];
+                file.read_exact(&mut fmt)?;
+                block_align = Some(u64::from(u16::from_le_bytes([fmt[12], fmt[13]])));
+            }
+            b"data" => {
+                let block_align = block_align
+                    .filter(|&b| b > 0)
+                    .ok_or_else(|| invalid(path, "no valid fmt chunk before data"))?;
+                return Ok(Layout {
+                    riff_size,
+                    block_align,
+                    data_start: pos + 8,
+                    data_size: size,
+                });
+            }
+            _ => {}
+        }
+        pos += 8 + u64::from(size) + u64::from(size & 1);
+    }
+    Err(invalid(path, "no data chunk"))
+}
+
+/// Makes the header describe every whole frame on disk; drops a partial trailing frame.
+pub fn repair_wav(path: &Path) -> Result<RepairReport, RecorderError> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let len = file.metadata()?.len();
+    let layout = read_layout(&mut file, path, len)?;
+
+    let available = len.saturating_sub(layout.data_start);
+    let frames = available / layout.block_align;
+    let data_bytes = frames * layout.block_align;
+    let data_size =
+        u32::try_from(data_bytes).map_err(|_| invalid(path, "data exceeds the 4 GiB WAV limit"))?;
+    let end = layout.data_start + data_bytes;
+    let riff_size = u32::try_from(end - 8).map_err(|_| invalid(path, "file exceeds 4 GiB"))?;
+
+    let changed = layout.data_size != data_size || layout.riff_size != riff_size || len != end;
+    if changed {
+        file.set_len(end)?;
+        file.seek(SeekFrom::Start(4))?;
+        file.write_all(&riff_size.to_le_bytes())?;
+        file.seek(SeekFrom::Start(layout.data_start - 4))?;
+        file.write_all(&data_size.to_le_bytes())?;
+        file.sync_all()?;
+    }
+    Ok(RepairReport {
+        file: path.to_path_buf(),
+        header_frames: u64::from(layout.data_size) / layout.block_align,
+        recovered_frames: frames,
+        changed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tracks::TrackSet;
+    use crate::tracks::tests::{specs, temp_dir};
+    use std::io::Write;
+
+    fn i24_bytes(frames: usize, value: i32) -> Vec<u8> {
+        let b = value.to_le_bytes();
+        (0..frames).flat_map(|_| [b[0], b[1], b[2]]).collect()
+    }
+
+    /// Flushed at 4800 frames, then 2400 more frames reach the file without a header update.
+    fn stale_header_file() -> (tempfile::TempDir, PathBuf) {
+        let dir = temp_dir();
+        let specs = specs(&["a"]);
+        let mut set = TrackSet::create(dir.path(), &specs).unwrap();
+        set.write_interleaved(&vec![0.5; 4800]).unwrap();
+        set.flush().unwrap();
+        std::mem::forget(set); // simulate SIGKILL: no finalize
+        let path = dir.path().join(&specs[0].file_name);
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(&i24_bytes(2400, 1000)).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn repair_recovers_data_written_after_last_flush() {
+        let (_dir, path) = stale_header_file();
+        let report = repair_wav(&path).unwrap();
+        assert_eq!(report.header_frames, 4800);
+        assert_eq!(report.recovered_frames, 7200);
+        assert!(report.changed);
+        let r = hound::WavReader::open(&path).unwrap();
+        assert_eq!(r.len(), 7200);
+    }
+
+    #[test]
+    fn repair_is_noop_on_clean_file() {
+        let dir = temp_dir();
+        let specs = specs(&["a"]);
+        let mut set = TrackSet::create(dir.path(), &specs).unwrap();
+        set.write_interleaved(&vec![0.1; 480]).unwrap();
+        set.finalize().unwrap();
+        let report = repair_wav(&dir.path().join(&specs[0].file_name)).unwrap();
+        assert!(!report.changed);
+        assert_eq!(report.recovered_frames, 480);
+    }
+
+    #[test]
+    fn repair_drops_partial_trailing_frame() {
+        let (_dir, path) = stale_header_file();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        f.write_all(&[1, 2]).unwrap();
+        drop(f);
+        let report = repair_wav(&path).unwrap();
+        assert_eq!(report.recovered_frames, 7200);
+        let r = hound::WavReader::open(&path).unwrap();
+        assert_eq!(r.len(), 7200);
+        assert_eq!(r.into_samples::<i32>().last().unwrap().unwrap(), 1000);
+    }
+
+    #[test]
+    fn repair_rejects_non_wav() {
+        let dir = temp_dir();
+        let path = dir.path().join("x.wav");
+        std::fs::write(&path, b"not a wav file at all").unwrap();
+        assert!(repair_wav(&path).is_err());
+    }
+}

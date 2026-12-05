@@ -1,0 +1,193 @@
+//! One mono 48 kHz / 24-bit WAV per input channel.
+
+use std::fs::{File, OpenOptions};
+use std::io::BufWriter;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::RecorderError;
+use crate::convert::deinterleave_into;
+
+/// Session sample rate; every track is written at this rate.
+pub const SAMPLE_RATE: u32 = 48_000;
+/// Session bit depth (signed integer PCM).
+pub const BIT_DEPTH: u16 = 24;
+
+/// One input channel and the file it is recorded to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrackSpec {
+    /// 1-based input channel number.
+    pub index: u16,
+    pub label: String,
+    pub file_name: String,
+}
+
+/// `track-01-<slug>.wav`: lowercase ASCII letters and digits kept, anything else
+/// becomes `-`, runs collapsed; a label without letters or digits becomes `ch`.
+pub fn track_file_name(index: u16, label: &str) -> String {
+    let mut slug = String::new();
+    for c in label.trim().chars() {
+        let c = c.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            slug.push(c);
+        } else if !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    if !slug.chars().any(|c| c.is_ascii_alphanumeric()) {
+        slug = "ch".to_string();
+    }
+    format!("track-{index:02}-{slug}.wav")
+}
+
+type Writer = hound::WavWriter<BufWriter<File>>;
+
+/// The open WAV writers of one recording, one per channel.
+pub struct TrackSet {
+    writers: Vec<Writer>,
+    scratch: Vec<Vec<i32>>,
+    frames_written: u64,
+}
+
+impl TrackSet {
+    /// Creates every track file; fails without touching anything if one already exists.
+    pub fn create(dir: &Path, specs: &[TrackSpec]) -> Result<TrackSet, RecorderError> {
+        let spec = hound::WavSpec {
+            channels: 1,
+            sample_rate: SAMPLE_RATE,
+            bits_per_sample: BIT_DEPTH,
+            sample_format: hound::SampleFormat::Int,
+        };
+        let mut writers = Vec::with_capacity(specs.len());
+        for track in specs {
+            let file = OpenOptions::new()
+                .write(true)
+                .read(true)
+                .create_new(true)
+                .open(dir.join(&track.file_name))?;
+            writers.push(hound::WavWriter::new(BufWriter::new(file), spec)?);
+        }
+        Ok(TrackSet {
+            scratch: vec![Vec::new(); writers.len()],
+            writers,
+            frames_written: 0,
+        })
+    }
+
+    /// Writes interleaved frames (one sample per track per frame).
+    pub fn write_interleaved(&mut self, data: &[f32]) -> Result<(), RecorderError> {
+        let channels = self.writers.len();
+        if channels == 0 {
+            return Ok(());
+        }
+        deinterleave_into(data, channels, &mut self.scratch);
+        for (writer, samples) in self.writers.iter_mut().zip(&self.scratch) {
+            for &s in samples {
+                writer.write_sample(s)?;
+            }
+        }
+        self.frames_written += (data.len() / channels) as u64;
+        Ok(())
+    }
+
+    /// Pushes buffered data to disk and rewrites every header to the current length.
+    pub fn flush(&mut self) -> Result<(), RecorderError> {
+        for writer in &mut self.writers {
+            writer.flush()?;
+        }
+        Ok(())
+    }
+
+    /// Finalizes every file. All writers are finalized even if one fails.
+    pub fn finalize(self) -> Result<(), RecorderError> {
+        let mut first_err = None;
+        for writer in self.writers {
+            if let Err(e) = writer.finalize() {
+                first_err.get_or_insert(e);
+            }
+        }
+        first_err.map_or(Ok(()), |e| Err(e.into()))
+    }
+
+    /// Frames written per track so far.
+    pub fn frames_written(&self) -> u64 {
+        self.frames_written
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use std::path::Path;
+
+    pub(crate) fn temp_dir() -> tempfile::TempDir {
+        tempfile::Builder::new()
+            .prefix("podcasto test ")
+            .tempdir()
+            .unwrap()
+    }
+
+    pub(crate) fn specs(labels: &[&str]) -> Vec<TrackSpec> {
+        labels
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let index = i as u16 + 1;
+                TrackSpec {
+                    index,
+                    label: l.to_string(),
+                    file_name: track_file_name(index, l),
+                }
+            })
+            .collect()
+    }
+
+    fn read_all(path: &Path) -> (hound::WavSpec, Vec<i32>) {
+        let mut r = hound::WavReader::open(path).unwrap();
+        let spec = r.spec();
+        (spec, r.samples::<i32>().map(Result::unwrap).collect())
+    }
+
+    #[test]
+    fn file_names() {
+        assert_eq!(track_file_name(1, "Sen"), "track-01-sen.wav");
+        assert_eq!(track_file_name(12, "Deniz Ö."), "track-12-deniz-.wav");
+        assert_eq!(track_file_name(3, "  "), "track-03-ch.wav");
+    }
+
+    #[test]
+    fn writes_one_mono_file_per_channel() {
+        let dir = temp_dir();
+        let specs = specs(&["a", "b"]);
+        let mut set = TrackSet::create(dir.path(), &specs).unwrap();
+        let frame = [0.5f32, -0.25];
+        let data: Vec<f32> = frame.iter().copied().cycle().take(480 * 2).collect();
+        set.write_interleaved(&data).unwrap();
+        assert_eq!(set.frames_written(), 480);
+        set.finalize().unwrap();
+
+        let (spec, a) = read_all(&dir.path().join(&specs[0].file_name));
+        assert_eq!(
+            (spec.channels, spec.sample_rate, spec.bits_per_sample),
+            (1, 48_000, 24)
+        );
+        assert_eq!(spec.sample_format, hound::SampleFormat::Int);
+        assert_eq!(a.len(), 480);
+        assert!(a.iter().all(|&s| s == 4_194_304));
+        let (_, b) = read_all(&dir.path().join(&specs[1].file_name));
+        assert!(b.len() == 480 && b.iter().all(|&s| s == -2_097_152));
+    }
+
+    #[test]
+    fn create_fails_if_file_exists() {
+        let dir = temp_dir();
+        let specs = specs(&["a"]);
+        std::fs::write(dir.path().join(&specs[0].file_name), b"keep").unwrap();
+        assert!(TrackSet::create(dir.path(), &specs).is_err());
+        assert_eq!(
+            std::fs::read(dir.path().join(&specs[0].file_name)).unwrap(),
+            b"keep"
+        );
+    }
+}
