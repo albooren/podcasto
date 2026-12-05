@@ -29,6 +29,14 @@ final class StudioLayoutTests: XCTestCase {
             .contains("Kamera A kaydedilmeyecek: Deniz görüntü kaydına izin vermedi ve bu kamera onu da çekiyor."))
     }
 
+    func testCamerasWithVideoOffWarn() {
+        let l = layout([.init(camera: "a", consent: true)], wide: nil)
+        XCTAssertTrue(l.warnings(labels: labels, cameras: cameras, preset: .off)
+            .contains("Kamera seçili ama görüntü kaydı kapalı; kayıt yalnızca ses alır."))
+        XCTAssertFalse(l.warnings(labels: labels, cameras: cameras, preset: .hd1080)
+            .contains("Kamera seçili ama görüntü kaydı kapalı; kayıt yalnızca ses alır."))
+    }
+
     func testWideConsentWarning() {
         let l = layout([.init(camera: "a", consent: true), .init(camera: "b", consent: false)])
         XCTAssertTrue(l.warnings(labels: labels, cameras: cameras, preset: .hd1080)

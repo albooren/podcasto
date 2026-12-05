@@ -72,6 +72,8 @@ public final class StudioModel: ObservableObject {
     @Published private var previewPlan: [PlannedCamera] = []
     @Published private var previewProblems: [String: String] = [:]
     @Published private var previewOpen = false
+    /// The last preview open was refused the camera permission.
+    @Published private var previewDenied = false
     private var previewPreset: VideoPreset = .off
     private var previewCameraID: String?
     private var singlePreviewOpen = false
@@ -147,11 +149,12 @@ public final class StudioModel: ObservableObject {
             return previewPlan.map { cam in
                 CameraTile(id: cam.cameraID, title: Self.tileTitle(cam),
                            session: previewers[cam.cameraID]?.previewSession,
-                           problem: cam.connected ? previewProblems[cam.cameraID] : "Kamera bulunamadı")
+                           problem: cam.connected ? previewProblems[cam.cameraID] : "Kamera bulunamadı",
+                           needsPermission: cam.connected && previewDenied)
             }
         }
         return [CameraTile(id: "single", title: singleCameraName, session: video.previewSession,
-                           problem: previewProblems["single"])]
+                           problem: previewProblems["single"], needsPermission: previewDenied)]
     }
 
     static func tileTitle(_ cam: PlannedCamera) -> String {
@@ -391,6 +394,12 @@ public final class StudioModel: ObservableObject {
         }
     }
 
+    /// "Görüntüyü aç" on the studio page: video at 1080p unless a quality is already chosen.
+    /// The preview then opens the camera, which asks for the camera permission the first time.
+    public func turnOnVideo() {
+        if videoPreset == .off { videoPreset = .hd1080 }
+    }
+
     /// The studio page appeared or went away (or the app came to the front or left it).
     public func setPreviewShown(_ shown: Bool) {
         guard shown != previewShown else { return }
@@ -426,6 +435,7 @@ public final class StudioModel: ObservableObject {
             singlePreviewOpen = false
         }
         var problems: [String: String] = [:]
+        var denied = false
         if wanted, !usesLayout, !singlePreviewOpen {
             do {
                 try await video.openPreview(cameraID: cameraID, preset: videoPreset)
@@ -434,6 +444,7 @@ public final class StudioModel: ObservableObject {
                 singlePreviewOpen = true
             } catch {
                 problems["single"] = error.localizedDescription
+                denied = denied || error as? VideoCaptureError == .denied
             }
         }
         for cam in plan where cam.connected && previewers[cam.cameraID] == nil {
@@ -444,10 +455,12 @@ public final class StudioModel: ObservableObject {
                 previewers[cam.cameraID] = recorder
             } catch {
                 problems[cam.cameraID] = error.localizedDescription
+                denied = denied || error as? VideoCaptureError == .denied
             }
         }
         previewPlan = plan
         previewProblems = problems
+        previewDenied = denied
         previewOpen = wanted
     }
 

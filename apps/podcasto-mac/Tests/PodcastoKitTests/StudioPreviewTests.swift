@@ -116,6 +116,30 @@ final class StudioPreviewTests: XCTestCase {
         XCTAssertEqual(model.cameraTiles.map(\.problem), [nil, "Kamera bulunamadı"])
     }
 
+    func testTurningVideoOnFromTheStudioOpensThePreview() async {
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        XCTAssertEqual(primary.calls, [])
+        model.turnOnVideo()
+        await model.settleVideo()
+        XCTAssertEqual(model.videoPreset, .hd1080)
+        XCTAssertEqual(primary.calls, ["preview 1080p"], "opening the camera asks for permission")
+    }
+
+    func testTurningVideoOnKeepsAChosenQuality() {
+        model.videoPreset = .fourK
+        model.turnOnVideo()
+        XCTAssertEqual(model.videoPreset, .fourK)
+    }
+
+    func testDeniedCameraOffersThePermission() async {
+        primary.previewError = VideoCaptureError.denied
+        model.videoPreset = .hd1080
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        XCTAssertEqual(model.cameraTiles.map(\.needsPermission), [true])
+    }
+
     func testCameraThatCannotOpenSaysWhy() async {
         primary.previewError = VideoCaptureError.denied
         model.videoPreset = .hd1080
