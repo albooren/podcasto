@@ -14,6 +14,7 @@ public final class StudioModel: ObservableObject {
 
     public static let sessionsRootKey = "sessionsRoot"
     public static let videoPresetKey = "videoPreset"
+    public static let studioPreviewHiddenKey = "studioPreviewHidden"
     public static let guestVideoMaxKey = "guestVideoMax"
     public static let cameraKey = "videoCamera"
     public static let layoutKey = "studioLayout"
@@ -61,6 +62,17 @@ public final class StudioModel: ObservableObject {
     private(set) var videoTask: Task<Void, Never>?
     private let makeCamera: () -> any VideoRecorderAPI
     private var rig: [RigCamera] = []
+    /// The studio page is on screen (and the app in front): the preview may run.
+    private var previewShown = false
+    /// Layout cameras opened for the preview, by camera ID; the take records with them.
+    private var previewers: [String: any VideoRecorderAPI] = [:]
+    @Published private var previewPlan: [PlannedCamera] = []
+    @Published private var previewProblems: [String: String] = [:]
+    @Published private var previewOpen = false
+    private var previewPreset: VideoPreset = .off
+    private var singlePreviewOpen = false
+    /// The take's cameras are recording or not yet closed; the preview waits for them.
+    private var takeOwnsCameras = false
     /// Cameras of the take that did not start or stopped early, for the status line.
     private var rigNotes: [String] = []
 
@@ -84,6 +96,7 @@ public final class StudioModel: ObservableObject {
         set {
             objectWillChange.send()
             defaults.set(newValue.rawValue, forKey: Self.videoPresetKey)
+            schedulePreview()
         }
     }
 
@@ -106,6 +119,7 @@ public final class StudioModel: ObservableObject {
         set {
             objectWillChange.send()
             defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.layoutKey)
+            schedulePreview()
         }
     }
 
@@ -114,9 +128,34 @@ public final class StudioModel: ObservableObject {
         layout.plan(labels: labels, cameras: availableCameras)
     }
 
-    /// The cameras recording now, for the preview tiles.
-    public var previewSessions: [AVCaptureSession] {
-        rig.isEmpty ? [video.previewSession].compactMap { $0 } : rig.compactMap(\.recorder.previewSession)
+    /// The cameras on the studio page: the ones recording during a take, otherwise the ones
+    /// the next take will record (when the preview is shown).
+    public var cameraTiles: [CameraTile] {
+        if phase == .recording {
+            if !rig.isEmpty {
+                return rig.map { CameraTile(id: $0.plan.cameraID, title: Self.tileTitle($0.plan),
+                                            session: $0.recorder.previewSession, problem: nil) }
+            }
+            return video.previewSession.map { [CameraTile(id: "single", title: singleCameraName, session: $0, problem: nil)] } ?? []
+        }
+        guard previewOpen else { return [] }
+        if !previewPlan.isEmpty {
+            return previewPlan.map { cam in
+                CameraTile(id: cam.cameraID, title: Self.tileTitle(cam),
+                           session: previewers[cam.cameraID]?.previewSession,
+                           problem: cam.connected ? previewProblems[cam.cameraID] : "Kamera bulunamadı")
+            }
+        }
+        return [CameraTile(id: "single", title: singleCameraName, session: video.previewSession,
+                           problem: previewProblems["single"])]
+    }
+
+    static func tileTitle(_ cam: PlannedCamera) -> String {
+        cam.people.isEmpty ? "Genel plan · \(cam.name)" : "\(cam.people.joined(separator: ", ")) · \(cam.name)"
+    }
+
+    private var singleCameraName: String {
+        availableCameras.first { $0.id == cameraID }?.name ?? availableCameras.first?.name ?? "Kamera"
     }
 
     public var layoutWarnings: [String] {
@@ -129,6 +168,7 @@ public final class StudioModel: ObservableObject {
         set {
             objectWillChange.send()
             defaults.set(newValue, forKey: Self.cameraKey)
+            schedulePreview()
         }
     }
 
@@ -265,7 +305,15 @@ public final class StudioModel: ObservableObject {
             phase = .recording
             videoText = nil
             videoBytesPerSecond = 0
-            if config.video, let dir = sessionDir { startVideo(dir: dir) }
+            // The preview's cameras go to the take; what the take does not use is closed.
+            previewOpen = false
+            previewPlan = []
+            if config.video, let dir = sessionDir {
+                takeOwnsCameras = true
+                startVideo(dir: dir)
+            } else {
+                closePreviewCameras()
+            }
             room?.recordingStarted(sessionId: UUID().uuidString, dir: sessionDir, videoMax: guestVideoMax)
         } catch {
             errorMessage = error.localizedDescription
@@ -302,6 +350,7 @@ public final class StudioModel: ObservableObject {
         meters = meters.map { _ in MeterReading() }
         room?.recordingStopped()
         stopVideo()
+        schedulePreview()
         do {
             phase = .finished(try session.stop())
         } catch {
@@ -327,6 +376,81 @@ public final class StudioModel: ObservableObject {
 
     // MARK: Video
 
+    /// Hides the camera preview on the studio page (remembered); the take still records video.
+    public var studioPreviewHidden: Bool {
+        get { defaults.bool(forKey: Self.studioPreviewHiddenKey) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Self.studioPreviewHiddenKey)
+            schedulePreview()
+        }
+    }
+
+    /// The studio page appeared or went away (or the app came to the front or left it).
+    public func setPreviewShown(_ shown: Bool) {
+        guard shown != previewShown else { return }
+        previewShown = shown
+        schedulePreview()
+    }
+
+    /// Opens or closes the preview cameras, after any camera work already queued.
+    private func schedulePreview() {
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            await self?.applyPreview()
+        }
+    }
+
+    private func applyPreview() async {
+        // During a take the cameras belong to it; leaving the page never stops them.
+        guard phase != .recording, !takeOwnsCameras else { return }
+        let wanted = previewShown && !studioPreviewHidden && videoPreset != .off
+        if wanted { refreshCameras() }
+        let usesLayout = layout.usesCameras(labels: labels)
+        let plan = wanted && usesLayout ? plannedCameras : []
+        if previewPreset != videoPreset { closePreviewCameras() }
+        previewPreset = videoPreset
+        for (id, cam) in previewers where !plan.contains(where: { $0.connected && $0.cameraID == id }) {
+            cam.closePreview()
+            previewers[id] = nil
+        }
+        if singlePreviewOpen, !(wanted && !usesLayout) {
+            video.closePreview()
+            singlePreviewOpen = false
+        }
+        var problems: [String: String] = [:]
+        if wanted, !usesLayout, !singlePreviewOpen {
+            do {
+                try await video.openPreview(cameraID: cameraID, preset: videoPreset)
+                singlePreviewOpen = true
+            } catch {
+                problems["single"] = error.localizedDescription
+            }
+        }
+        for cam in plan where cam.connected && previewers[cam.cameraID] == nil {
+            let recorder = makeCamera()
+            do {
+                try await recorder.openPreview(cameraID: cam.cameraID, preset: videoPreset)
+                previewers[cam.cameraID] = recorder
+            } catch {
+                problems[cam.cameraID] = error.localizedDescription
+            }
+        }
+        previewPlan = plan
+        previewProblems = problems
+        previewOpen = wanted
+    }
+
+    private func closePreviewCameras() {
+        for cam in previewers.values { cam.closePreview() }
+        previewers = [:]
+        if singlePreviewOpen {
+            video.closePreview()
+            singlePreviewOpen = false
+        }
+    }
+
     /// Waits until the take's video is closed and renamed (call before quitting).
     public func settleVideo() async {
         await videoTask?.value
@@ -334,10 +458,18 @@ public final class StudioModel: ObservableObject {
 
     private func startVideo(dir: URL) {
         if layout.usesCameras(labels: labels) {
+            if singlePreviewOpen {
+                video.closePreview()
+                singlePreviewOpen = false
+            }
             refreshCameras()
             startCameras(plannedCameras, dir: dir)
             return
         }
+        // The single camera keeps running from the preview into the take.
+        singlePreviewOpen = false
+        for cam in previewers.values { cam.closePreview() }
+        previewers = [:]
         let (preset, camera) = (videoPreset, cameraID)
         let previous = videoTask
         videoTask = Task { [weak self] in
@@ -358,6 +490,7 @@ public final class StudioModel: ObservableObject {
         videoTask = Task { [weak self] in
             await previous?.value
             guard let self else { return }
+            defer { takeOwnsCameras = false }
             if !rig.isEmpty {
                 await stopCameras()
                 return
@@ -407,7 +540,7 @@ public final class StudioModel: ObservableObject {
                 failures.append("\(cam.name) bağlı değil.")
             }
             for cam in plan where cam.connected {
-                let recorder = makeCamera()
+                let recorder = previewers.removeValue(forKey: cam.cameraID) ?? makeCamera()
                 recorder.onFailure = { [weak self, weak recorder] reason in
                     guard let self, let recorder else { return }
                     cameraFailed(recorder, reason)
@@ -420,6 +553,8 @@ public final class StudioModel: ObservableObject {
                     failures.append("\(cam.name): \(reason)")
                 }
             }
+            for unused in previewers.values { unused.closePreview() }
+            previewers = [:]
             videoBytesPerSecond = rig.reduce(0) { $0 + $1.bytesPerSecond }
             rigNotes = failures
             if plan.isEmpty {
