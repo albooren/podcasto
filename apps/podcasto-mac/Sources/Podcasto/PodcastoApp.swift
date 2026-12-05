@@ -10,6 +10,8 @@ struct PodcastoApp: App {
     @StateObject private var join = JoinModel(sessionsRoot: FileManager.default.homeDirectoryForCurrentUser)
     @StateObject private var merge = MergeModel()
     @StateObject private var updates = UpdateController()
+    @StateObject private var nav = NavigationModel()
+    @StateObject private var recordings = RecordingsModel()
 
     /// `PODCASTO_SYNTHETIC=2` records a test tone instead of a microphone (demos, testing).
     static var syntheticChannels: Int? {
@@ -18,12 +20,14 @@ struct PodcastoApp: App {
 
     var body: some Scene {
         Window("Podcasto", id: "studio") {
-            StudioView(model: model, room: room, merge: merge)
-                .frame(minWidth: 820, minHeight: 560)
+            MainView(model: model, room: room, join: join, merge: merge, nav: nav, recordings: recordings)
+                .frame(minWidth: 1000, minHeight: 600)
                 .onAppear {
                     appDelegate.model = model
                     appDelegate.room = room
                     appDelegate.join = join
+                    appDelegate.nav = nav
+                    appDelegate.openPendingLink()
                     // The models live as long as the app, so the closure may hold them.
                     let (studio, room, join, merge) = (model, room, join, merge)
                     updates.activity = {
@@ -36,7 +40,6 @@ struct PodcastoApp: App {
                         )
                     }
                 }
-                .background(OpenJoinBridge(delegate: appDelegate))
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
@@ -44,7 +47,8 @@ struct PodcastoApp: App {
                 Button("Güncellemeleri denetle…") { updates.checkForUpdates() }
             }
             CommandGroup(replacing: .newItem) {
-                OpenJoinButton()
+                Button("Davete katıl…") { nav.page = .join }
+                    .keyboardShortcut("j", modifiers: .command)
             }
             CommandMenu("Kayıt") {
                 Button("İşaret ekle") { model.addMarker() }
@@ -54,11 +58,6 @@ struct PodcastoApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
-
-        Window("Davete katıl", id: "join") {
-            JoinView(join: join, studio: model)
-        }
-        .windowResizability(.contentSize)
 
         Settings {
             SettingsView(model: model, merge: merge, updates: updates)
@@ -74,25 +73,6 @@ func reveal(_ url: URL) {
     }
 }
 
-private struct OpenJoinButton: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Davete katıl…") { openWindow(id: "join") }
-            .keyboardShortcut("j", modifiers: .command)
-    }
-}
-
-/// Gives the app delegate a way to open the join window when a link arrives.
-private struct OpenJoinBridge: View {
-    let delegate: AppDelegate
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Color.clear.onAppear { delegate.openJoin = { openWindow(id: "join") } }
-    }
-}
-
 /// Quitting during a recording asks first, and then stops the recording cleanly so the
 /// files are finalized.
 @MainActor
@@ -100,28 +80,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: StudioModel?
     weak var room: RoomModel?
     weak var join: JoinModel?
-    var openJoin: (() -> Void)?
+    weak var nav: NavigationModel?
     /// A link that arrived before the window was ready.
     private var pendingLink: String?
 
     /// `podcasto://join?…` links (clicked in a browser, Messages, …).
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first(where: { $0.scheme == "podcasto" }) else { return }
-        if let join, join.phase == .greenRoom {
-            join.link = url.absoluteString
-        } else if join == nil {
-            pendingLink = url.absoluteString
-        }
-        openJoin?()
+        pendingLink = url.absoluteString
+        openPendingLink()
         NSApp.activate()
     }
 
-    func applicationDidBecomeActive(_ notification: Notification) {
-        if let link = pendingLink, let join {
-            pendingLink = nil
-            if join.phase == .greenRoom { join.link = link }
-            openJoin?()
-        }
+    /// Shows a link that arrived (maybe before the window existed) on the join page.
+    func openPendingLink() {
+        guard let link = pendingLink, let nav, let join else { return }
+        pendingLink = nil
+        nav.openJoin(link: link, join: join)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

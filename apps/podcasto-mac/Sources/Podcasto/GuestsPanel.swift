@@ -56,12 +56,6 @@ struct GuestsPanel: View {
         } message: {
             Text("Oda kapanırsa aktarım yarım kalır. Konukların kayıtları kendi Mac'lerinde durur.")
         }
-        .task(id: room.isOpen) {
-            while room.isOpen, !Task.isCancelled {
-                room.tick(now: Date())
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
     }
 
     private func closeRoom() {

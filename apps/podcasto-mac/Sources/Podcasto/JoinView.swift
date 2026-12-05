@@ -2,7 +2,8 @@ import AVFoundation
 import PodcastoKit
 import SwiftUI
 
-/// "Davete katıl": green room, then waiting, the call and the end.
+/// "Davete katıl" page: green room, then waiting, the call and the end. The guest session
+/// is polled by `MainView`, so it keeps running on every page.
 struct JoinView: View {
     @ObservedObject var join: JoinModel
     @ObservedObject var studio: StudioModel
@@ -21,11 +22,7 @@ struct JoinView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(20)
-        .frame(minWidth: 460, minHeight: 420, alignment: .topLeading)
-        .background(Theme.window)
-        .foregroundStyle(Theme.text)
-        .preferredColorScheme(.dark)
+        .frame(maxWidth: 640, alignment: .topLeading)
         .task {
             join.sessionsRoot = studio.sessionsRoot
             if AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
@@ -34,29 +31,15 @@ struct JoinView: View {
             studio.refreshDevices()
             if join.device == nil { join.device = studio.selectedDevice }
             join.startPreview()
-            while !Task.isCancelled {
-                join.tick()
-                try? await Task.sleep(for: .milliseconds(50))
-            }
         }
         .onDisappear { join.stopPreview() }
-        .alert("Kayıtların henüz host'a ulaşmadı", isPresented: $join.confirmLeave) {
-            Button("Kal", role: .cancel) {}
-            Button("Yine de ayrıl", role: .destructive) { join.leave(force: true) }
-        } message: {
-            Text(join.leaveWarning)
-        }
-        .alert("Görüntü kaydı kapandı", isPresented: Binding(get: { join.askVideoDecision }, set: { _ in })) {
-            Button("Sakla") { Task { await join.resolveVideo(delete: false) } }
-            Button("Sil", role: .destructive) { Task { await join.resolveVideo(delete: true) } }
-        } message: {
-            Text("Bu bölümde o ana kadar kaydedilen görüntün ne olsun? Saklarsan host'a gönderilir; silersen bu Mac'ten silinir ve gönderilmez. Sesin her durumda kaydediliyor.")
-        }
     }
 
     private var greenRoom: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Davete katıl").font(.system(size: 20, weight: .semibold))
+            Text("Sesin bu Mac'te kaydedilir; bağlantı kopsa da kayıt sürer. Bitince dosyaların host'a gönderilir.")
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
             TextField("podcasto://join?… bağlantısını yapıştır", text: $join.link)
                 .textFieldStyle(.roundedBorder)
             if let error = join.linkError {
