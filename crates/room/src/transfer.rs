@@ -89,6 +89,10 @@ pub enum Refusal {
     BadHeader,
     /// Free space on the host is below the reserve; try again later.
     DiskFull,
+    /// Only admitted guests may upload; try again once admitted.
+    NotAdmitted,
+    /// The host never started this take.
+    UnknownSession,
     Io {
         message: String,
     },
@@ -100,9 +104,25 @@ impl Refusal {
         match self {
             Refusal::DiskFull => "Host'un diskinde yer kalmadı; aktarım bekliyor.".into(),
             Refusal::TooLarge | Refusal::TooManyFiles => "Dosya sınırı aşıldı.".into(),
+            Refusal::UnknownSession => "Host bu kaydı başlatmamış.".into(),
+            Refusal::NotAdmitted => "Konuk henüz kabul edilmedi.".into(),
             Refusal::Io { message } => format!("Yazılamadı: {message}"),
             _ => "Geçersiz aktarım verisi.".into(),
         }
+    }
+}
+
+impl Refusal {
+    /// Temporary: the guest waits and asks again. Otherwise it gives up on that take.
+    pub fn is_temporary(&self) -> bool {
+        matches!(
+            self,
+            Refusal::DiskFull
+                | Refusal::NotAdmitted
+                | Refusal::Gap { .. }
+                | Refusal::Incomplete { .. }
+                | Refusal::Io { .. }
+        )
     }
 }
 
@@ -146,6 +166,10 @@ impl Inbox {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    pub fn set_min_free(&mut self, bytes: u64) {
+        self.min_free = bytes;
     }
 
     fn part(&self, file: &str) -> PathBuf {
@@ -193,10 +217,10 @@ impl Inbox {
             return Ok(state.received);
         }
         let new = &bytes[(state.received - offset) as usize..];
-        fs::create_dir_all(&self.dir)?;
         if free(&self.dir) < min_free.saturating_add(new.len() as u64) {
             return Err(Refusal::DiskFull);
         }
+        fs::create_dir_all(&self.dir)?;
         let mut f = OpenOptions::new()
             .create(true)
             .truncate(false)
@@ -288,6 +312,16 @@ fn sha256_of(r: &mut impl Read) -> io::Result<[u8; 32]> {
         h.update(&buf[..n]);
     }
     Ok(h.finalize().into())
+}
+
+/// Header zone bytes, final length and SHA-256 of `dir/file` (blocking: hashes it all).
+pub fn file_finish_info(dir: &Path, file: &str) -> io::Result<(Vec<u8>, u64, [u8; 32])> {
+    let mut f = File::open(dir.join(file))?;
+    let len = f.metadata()?.len();
+    let mut header = vec![0u8; header_zone(file).min(len) as usize];
+    f.read_exact(&mut header)?;
+    f.seek(SeekFrom::Start(0))?;
+    Ok((header, len, sha256_of(&mut f)?))
 }
 
 /// A piece of a file to send.
@@ -402,12 +436,7 @@ impl Outbox {
 
     /// Header zone bytes, final length and SHA-256 of a finished file.
     pub fn finish_info(&self, file: &str) -> io::Result<(Vec<u8>, u64, [u8; 32])> {
-        let mut f = File::open(self.dir.join(file))?;
-        let len = f.metadata()?.len();
-        let mut header = vec![0u8; header_zone(file).min(len) as usize];
-        f.read_exact(&mut header)?;
-        f.seek(SeekFrom::Start(0))?;
-        Ok((header, len, sha256_of(&mut f)?))
+        file_finish_info(&self.dir, file)
     }
 
     pub fn mark_finish_sent(&mut self, file: &str) {

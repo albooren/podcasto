@@ -85,6 +85,7 @@ fn host_start(text: &str) -> Result<(PodcastoRoomHost, Value), String> {
     let host = RoomHost::start(HostConfig {
         bind,
         title: cfg.title,
+        min_free_bytes: room::host::DEFAULT_MIN_FREE_BYTES,
     })
     .map_err(|e| e.to_string())?;
     let addrs = cfg.addrs.unwrap_or_else(|| default_addrs(&host));
@@ -177,7 +178,7 @@ pub unsafe extern "C" fn podcasto_room_host_command(
             }
             HostCmd::StartRecording { session_id } => {
                 let host_start_ns = now_ns();
-                host.start_recording(&session_id, host_start_ns);
+                host.start_recording(&session_id, host_start_ns, None);
                 json!({ "host_start_ns": host_start_ns })
             }
             HostCmd::StopRecording => {
@@ -776,6 +777,7 @@ mod tests {
         let host = RoomHost::start(HostConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             title: "t".into(),
+            min_free_bytes: 0,
         })
         .unwrap();
         let invite = host.invite(vec![host.local_addr().to_string()]);

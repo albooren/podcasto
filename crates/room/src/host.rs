@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -10,12 +11,16 @@ use serde::Serialize;
 use tokio::sync::mpsc::error::TrySendError;
 use tokio::sync::mpsc::{Sender, channel};
 
+use crate::host_upload::{HostUploads, Reply, Uploader, disk_free};
 use crate::invite::Invite;
 use crate::proto::{self, ControlMsg, MAX_AUDIO_PAYLOAD, ParticipantInfo};
 use crate::tls::RoomCert;
+use crate::transfer::Refusal;
 use crate::{RoomError, now_ns, push_audio, runtime};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+/// One chunk (≤ 1 MiB) must arrive within this.
+const CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_NAME_CHARS: usize = 60;
 /// Control messages waiting for one guest. A guest that lets this fill up is not reading
 /// its control stream; it is disconnected instead of growing the host's memory.
@@ -26,7 +31,12 @@ pub const HOST_ID: u32 = 0;
 pub struct HostConfig {
     pub bind: SocketAddr,
     pub title: String,
+    /// Guest uploads pause while the session disk has less free space than this.
+    pub min_free_bytes: u64,
 }
+
+/// Free space kept for the host's own recording: 2 GiB.
+pub const DEFAULT_MIN_FREE_BYTES: u64 = 2 << 30;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -60,6 +70,17 @@ pub enum HostEvent {
         dropped_frames: u64,
         failure: Option<String>,
         state: String,
+    },
+    /// A guest's files for a take: `receiving`, `done` (every file verified, including
+    /// `session.json`) or `refused` (with the reason).
+    GuestTransfer {
+        participant_id: u32,
+        session_id: String,
+        received_bytes: u64,
+        files_done: u32,
+        files_total: u32,
+        state: String,
+        message: Option<String>,
     },
 }
 
@@ -150,6 +171,7 @@ struct Shared {
     token: String,
     title: String,
     state: Mutex<State>,
+    uploads: HostUploads,
 }
 
 impl Shared {
@@ -189,6 +211,7 @@ impl RoomHost {
             room_id: random_id(10),
             token: random_id(24),
             title: cfg.title,
+            uploads: HostUploads::new(cfg.min_free_bytes, disk_free),
             state: Mutex::new(State {
                 next_pid: 1,
                 ..State::default()
@@ -318,7 +341,9 @@ impl RoomHost {
     }
 
     /// Every admitted guest starts recording locally (and guests admitted later, too).
-    pub fn start_recording(&self, session_id: &str, host_start_ns: u64) {
+    /// Their files for this take are uploaded into `dir/konuklar/` (none: not accepted).
+    pub fn start_recording(&self, session_id: &str, host_start_ns: u64, dir: Option<PathBuf>) {
+        self.shared.uploads.set_session_dir(session_id, dir);
         let mut st = self.shared.lock();
         let r = Recording {
             session_id: session_id.to_string(),
@@ -347,6 +372,11 @@ impl RoomHost {
             });
         }
         st.last_stopped = Some(r.session_id);
+    }
+
+    /// Changes the free-space reserve for guest uploads.
+    pub fn set_min_free_bytes(&self, bytes: u64) {
+        self.shared.uploads.set_min_free(bytes);
     }
 
     pub fn marker(&self, label: &str) {
@@ -559,6 +589,12 @@ async fn serve(shared: Arc<Shared>, conn: Connection) {
             }
         });
     }
+    {
+        let shared = Arc::clone(&shared);
+        let conn = conn.clone();
+        let tx = tx.clone();
+        tokio::spawn(async move { receive_chunks(shared, pid, conn, tx).await });
+    }
     loop {
         match proto::read_frame(&mut recv).await {
             Ok(msg) => handle(&shared, pid, &conn, &tx, msg),
@@ -573,7 +609,13 @@ async fn serve(shared: Arc<Shared>, conn: Connection) {
     disconnected(&shared, pid, &conn);
 }
 
-fn handle(shared: &Shared, pid: u32, conn: &Connection, tx: &Sender<ControlMsg>, msg: ControlMsg) {
+fn handle(
+    shared: &Arc<Shared>,
+    pid: u32,
+    conn: &Connection,
+    tx: &Sender<ControlMsg>,
+    msg: ControlMsg,
+) {
     match msg {
         ControlMsg::Ping { id, t0 } => {
             queue(
@@ -600,6 +642,41 @@ fn handle(shared: &Shared, pid: u32, conn: &Connection, tx: &Sender<ControlMsg>,
                 st.broadcast_participants();
             }
         }
+        ControlMsg::TransferQuery { session_id } => {
+            transfer_step(
+                shared,
+                pid,
+                conn,
+                tx,
+                session_id.clone(),
+                move |up, name| up.query(Uploader { pid, name }, &session_id),
+            );
+        }
+        ControlMsg::TransferFinish {
+            session_id,
+            file,
+            header,
+            length,
+            sha256,
+        } => {
+            transfer_step(
+                shared,
+                pid,
+                conn,
+                tx,
+                session_id.clone(),
+                move |up, name| {
+                    up.finish(
+                        Uploader { pid, name },
+                        &session_id,
+                        &file,
+                        &header,
+                        length,
+                        &sha256,
+                    )
+                },
+            );
+        }
         ControlMsg::RecordingStatus {
             session_id,
             elapsed_frames,
@@ -620,6 +697,86 @@ fn handle(shared: &Shared, pid: u32, conn: &Connection, tx: &Sender<ControlMsg>,
             }
         }
         _ => {}
+    }
+}
+
+/// The name of an admitted guest on this connection; others may not upload.
+fn admitted_name(shared: &Shared, pid: u32, conn: &Connection) -> Option<String> {
+    let st = shared.lock();
+    st.participants
+        .get(&pid)
+        .filter(|p| p.state == PState::Admitted && p.is_conn(conn))
+        .map(|p| p.name.clone())
+}
+
+fn deliver(shared: &Shared, tx: &Sender<ControlMsg>, conn: &Connection, reply: Reply) {
+    for msg in reply.msgs {
+        queue(tx, conn, msg);
+    }
+    if let Some(event) = reply.event {
+        shared.lock().events.push(event);
+    }
+}
+
+fn not_admitted(session_id: String) -> Reply {
+    Reply {
+        msgs: vec![ControlMsg::TransferRefused {
+            session_id,
+            file: String::new(),
+            refusal: Refusal::NotAdmitted,
+        }],
+        event: None,
+    }
+}
+
+/// Runs a transfer step off the async workers (disk I/O, hashing) and sends its reply.
+fn transfer_step(
+    shared: &Arc<Shared>,
+    pid: u32,
+    conn: &Connection,
+    tx: &Sender<ControlMsg>,
+    session_id: String,
+    step: impl FnOnce(&HostUploads, &str) -> Reply + Send + 'static,
+) {
+    let Some(name) = admitted_name(shared, pid, conn) else {
+        deliver(shared, tx, conn, not_admitted(session_id));
+        return;
+    };
+    let (shared, conn, tx) = (Arc::clone(shared), conn.clone(), tx.clone());
+    tokio::spawn(async move {
+        let s = Arc::clone(&shared);
+        if let Ok(reply) = tokio::task::spawn_blocking(move || step(&s.uploads, &name)).await {
+            deliver(&shared, &tx, &conn, reply);
+        }
+    });
+}
+
+/// Reads chunk streams one after another (in order), storing each before the next.
+async fn receive_chunks(shared: Arc<Shared>, pid: u32, conn: Connection, tx: Sender<ControlMsg>) {
+    while let Ok(mut recv) = conn.accept_uni().await {
+        let chunk = tokio::time::timeout(CHUNK_TIMEOUT, proto::read_chunk(&mut recv)).await;
+        let Ok(Ok((head, bytes))) = chunk else {
+            conn.close(VarInt::from_u32(3), b"bad chunk");
+            return;
+        };
+        let Some(name) = admitted_name(&shared, pid, &conn) else {
+            deliver(&shared, &tx, &conn, not_admitted(head.session_id));
+            continue;
+        };
+        let s = Arc::clone(&shared);
+        let reply = tokio::task::spawn_blocking(move || {
+            s.uploads.chunk(
+                Uploader { pid, name: &name },
+                &head.session_id,
+                &head.file,
+                head.offset,
+                &bytes,
+            )
+        })
+        .await;
+        if let Ok(reply) = reply {
+            deliver(&shared, &tx, &conn, reply);
+        }
     }
 }
 

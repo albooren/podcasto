@@ -14,6 +14,7 @@ fn host() -> RoomHost {
     RoomHost::start(HostConfig {
         bind: "127.0.0.1:0".parse().unwrap(),
         title: "Bölüm 7".into(),
+        min_free_bytes: 0,
     })
     .unwrap()
 }
@@ -204,7 +205,7 @@ fn start_stop_recording_reach_guests_and_status_reaches_host() {
     let h = host();
     let mut hs = Vec::new();
     let (g, mut gs, pid) = admitted_guest(&h, &mut hs, "Leyla");
-    h.start_recording("s1", 123);
+    h.start_recording("s1", 123, None);
     let e = wait_for(
         &mut gs,
         || g.poll_events(),
@@ -249,7 +250,7 @@ fn guest_reconnects_and_learns_recording_stopped() {
     let h = host();
     let mut hs = Vec::new();
     let (g, mut gs, pid) = admitted_guest(&h, &mut hs, "Kaan");
-    h.start_recording("s9", 1);
+    h.start_recording("s9", 1, None);
     wait_for(
         &mut gs,
         || g.poll_events(),
@@ -469,6 +470,7 @@ fn admitted_guest_meeting_another_certificate_keeps_trying() {
         if let Ok(h) = RoomHost::start(HostConfig {
             bind: addr,
             title: "başka".into(),
+            min_free_bytes: 0,
         }) {
             h2 = Some(h);
             break;

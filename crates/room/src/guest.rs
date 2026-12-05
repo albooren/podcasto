@@ -12,6 +12,7 @@ use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
 use crate::clock::{Offset, OffsetEstimator};
+use crate::guest_upload::{self, UploadHost, Uploads};
 use crate::invite::Invite;
 use crate::proto::{self, ControlMsg, MAX_AUDIO_PAYLOAD, ParticipantInfo};
 use crate::tls::{SERVER_NAME, pinned_client_config};
@@ -61,6 +62,15 @@ pub enum GuestEvent {
     Disconnected {
         reason: String,
     },
+    /// Upload of a take to the host: data bytes the host confirmed out of those on disk;
+    /// `done` once every file is verified there.
+    TransferProgress {
+        session_id: String,
+        acked_bytes: u64,
+        total_bytes: u64,
+        done: bool,
+        failure: Option<String>,
+    },
 }
 
 /// The guest's local recording state, sent to the host.
@@ -92,6 +102,16 @@ struct Shared {
     ended: AtomicBool,
     reconnect: Notify,
     state: Mutex<State>,
+    uploads: Mutex<Uploads>,
+}
+
+impl UploadHost for Shared {
+    fn uploads(&self) -> MutexGuard<'_, Uploads> {
+        self.uploads.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn emit(&self, e: GuestEvent) {
+        self.event(e);
+    }
 }
 
 impl Shared {
@@ -130,6 +150,7 @@ impl RoomGuest {
             ended: AtomicBool::new(false),
             reconnect: Notify::new(),
             state: Mutex::new(State::default()),
+            uploads: Mutex::new(Uploads::default()),
         });
         let rt = match runtime() {
             Ok(rt) => rt,
@@ -185,6 +206,21 @@ impl RoomGuest {
         if let Some(tx) = &st.tx {
             let _ = tx.send(ControlMsg::SetMuted { muted });
         }
+    }
+
+    /// Starts sending a take's folder to the host (growing files included).
+    pub fn upload(&self, session_id: &str, dir: std::path::PathBuf) {
+        self.shared.uploads().add(session_id, dir);
+    }
+
+    /// The take has ended: its files are final and `session.json` may be sent.
+    pub fn finish_upload(&self, session_id: &str) {
+        self.shared.uploads().finish(session_id);
+    }
+
+    /// A take still has to reach the host.
+    pub fn transfers_pending(&self) -> bool {
+        self.shared.uploads().pending()
     }
 
     pub fn report_status(&self, s: StatusReport) {
@@ -397,6 +433,11 @@ async fn session(shared: &Arc<Shared>) -> Outcome {
             }
         })
     };
+    let uploader = tokio::spawn(guest_upload::run(
+        Arc::clone(shared),
+        conn.clone(),
+        tx.clone(),
+    ));
     let datagrams = {
         let shared = Arc::clone(shared);
         let conn = conn.clone();
@@ -453,6 +494,27 @@ async fn session(shared: &Arc<Shared>) -> Outcome {
                 shared.lock().clock.add(t0, t1, now_ns());
                 continue;
             }
+            ControlMsg::TransferState { session_id, files } => {
+                shared.uploads().on_state(&session_id, &files);
+                continue;
+            }
+            ControlMsg::TransferRestart { session_id, file } => {
+                shared.uploads().on_restart(&session_id, &file);
+                continue;
+            }
+            ControlMsg::TransferRefused {
+                session_id,
+                file,
+                refusal,
+            } => {
+                shared.uploads().on_refused(
+                    &session_id,
+                    &file,
+                    &refusal,
+                    std::time::Instant::now(),
+                );
+                continue;
+            }
             _ => continue,
         };
         shared.event(event);
@@ -463,6 +525,7 @@ async fn session(shared: &Arc<Shared>) -> Outcome {
         st.tx = None;
     }
     pinger.abort();
+    uploader.abort();
     datagrams.abort();
     writer.abort();
     if matches!(outcome, Outcome::Ended) {

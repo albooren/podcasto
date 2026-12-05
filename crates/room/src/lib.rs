@@ -9,7 +9,9 @@
 
 pub mod clock;
 pub mod guest;
+mod guest_upload;
 pub mod host;
+mod host_upload;
 pub mod invite;
 pub mod net;
 pub mod proto;
