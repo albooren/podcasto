@@ -7,6 +7,14 @@ public protocol LiveAudioAPI: AnyObject {
     func stop()
     var muted: Bool { get set }
     func takeInputPeak() -> Float
+    /// False when the call runs without echo cancellation.
+    var echoCancelled: Bool { get }
+}
+
+/// Said next to the call when it runs without echo cancellation.
+public enum LiveAudioNote {
+    public static let noEchoCancellation =
+        "Yankı engelleme bu Mac'te açılamadı; canlı ses onsuz çalışıyor. Kulaklık kullanın, yoksa karşı taraf kendi sesini yankı olarak duyar."
 }
 
 extension LiveAudio: LiveAudioAPI {}
@@ -61,6 +69,8 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     @Published public var address = ""
     @Published public private(set) var guests: [GuestRow] = []
     @Published public var errorMessage: String?
+    /// Shown with the call when it runs without echo cancellation.
+    @Published public private(set) var liveAudioNote: String?
 
     private let factory: any RoomFactory
     private let makeAudio: LiveAudioMaker
@@ -96,6 +106,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
             self.audio = audio
             do {
                 try audio.start()
+                liveAudioNote = audio.echoCancelled ? nil : LiveAudioNote.noEchoCancellation
             } catch {
                 errorMessage = "Canlı ses açılamadı: \(error.localizedDescription)"
             }
@@ -107,6 +118,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     public func close() {
         audio?.stop()
         audio = nil
+        liveAudioNote = nil
         room?.close()
         room = nil
         isOpen = false

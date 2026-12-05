@@ -6,6 +6,22 @@ private struct Handoff: @unchecked Sendable {
     let buffer: AVAudioPCMBuffer
 }
 
+/// Echo cancellation is tried first; some Macs refuse it (AVAudioEngine error -10875 on
+/// every input/output pair), and then the call runs without it rather than not at all.
+enum VoiceProcessingFallback {
+    /// Starts with echo cancellation, or after `reset` without it. True when it is on.
+    static func start(_ attempt: (_ voiceProcessing: Bool) throws -> Void, reset: () -> Void) throws -> Bool {
+        do {
+            try attempt(true)
+            return true
+        } catch {
+            reset()
+            try attempt(false)
+            return false
+        }
+    }
+}
+
 /// Where live-call packets go and come from: a host room or a guest connection.
 public protocol RoomAudioTransport: AnyObject, Sendable {
     func sendAudio(seq: UInt32, _ data: Data)
@@ -33,6 +49,8 @@ public final class LiveAudio: @unchecked Sendable {
     private let playout = Playout()
     private var timer: DispatchSourceTimer?
     private var source: AVAudioSourceNode?
+    /// False when the call runs without echo cancellation (headphones needed).
+    public private(set) var echoCancelled = true
 
     public init(transport: any RoomAudioTransport) {
         self.transport = transport
@@ -54,8 +72,19 @@ public final class LiveAudio: @unchecked Sendable {
 
     public func start() throws {
         encoder = try OpusEncoder()
+        echoCancelled = try VoiceProcessingFallback.start({ try startEngine(voiceProcessing: $0) }, reset: resetEngine)
+        let timer = DispatchSource.makeTimerSource(queue: queue)
+        timer.schedule(deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(2))
+        timer.setEventHandler { [weak self] in self?.playTick() }
+        timer.resume()
+        self.timer = timer
+    }
+
+    private func startEngine(voiceProcessing: Bool) throws {
         let input = engine.inputNode
-        try input.setVoiceProcessingEnabled(true)
+        if input.isVoiceProcessingEnabled != voiceProcessing {
+            try input.setVoiceProcessingEnabled(voiceProcessing)
+        }
         let inFormat = input.outputFormat(forBus: 0)
         guard inFormat.sampleRate > 0, inFormat.channelCount > 0 else {
             throw EngineError.engine("Mikrofon açılamadı.")
@@ -80,12 +109,17 @@ public final class LiveAudio: @unchecked Sendable {
         engine.connect(source, to: engine.mainMixerNode, format: monoFormat)
         engine.prepare()
         try engine.start()
+    }
 
-        let timer = DispatchSource.makeTimerSource(queue: queue)
-        timer.schedule(deadline: .now(), repeating: .milliseconds(20), leeway: .milliseconds(2))
-        timer.setEventHandler { [weak self] in self?.playTick() }
-        timer.resume()
-        self.timer = timer
+    /// Undoes a failed `startEngine` so it can be tried again.
+    private func resetEngine() {
+        engine.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        if let source {
+            engine.detach(source)
+            self.source = nil
+        }
+        converter = nil
     }
 
     public func stop() {

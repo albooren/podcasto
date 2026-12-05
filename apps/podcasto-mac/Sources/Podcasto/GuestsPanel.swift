@@ -13,7 +13,11 @@ struct GuestsPanel: View {
             HStack {
                 SectionTitle(text: "Konuklar")
                 Spacer()
-                if room.isOpen {
+                if let note = room.liveAudioNote {
+                Label(note, systemImage: "headphones").foregroundStyle(Theme.warn).font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if room.isOpen {
                     Button("Odayı kapat") {
                         if room.hasPendingTransfers {
                             confirmClose = true

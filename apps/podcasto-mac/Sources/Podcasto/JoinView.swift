@@ -19,6 +19,10 @@ struct JoinView: View {
             if let message = join.errorMessage {
                 Text(message).foregroundStyle(Theme.warn).fixedSize(horizontal: false, vertical: true)
             }
+            if let note = join.liveAudioNote {
+                Label(note, systemImage: "headphones").foregroundStyle(Theme.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Spacer(minLength: 0)
         }
         .padding(20)

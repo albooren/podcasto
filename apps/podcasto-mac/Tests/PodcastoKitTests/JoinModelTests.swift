@@ -57,6 +57,16 @@ final class JoinModelTests: XCTestCase {
         XCTAssertTrue(audio.started)
     }
 
+    func testCallWithoutEchoCancellationWarnsAboutHeadphones() {
+        audio.echoCancelled = false
+        ready()
+        model.join()
+        factory.guest.next.events = [.connected(1), .admitted]
+        model.tick()
+        XCTAssertTrue(audio.started)
+        XCTAssertEqual(model.liveAudioNote, LiveAudioNote.noEchoCancellation)
+    }
+
     func testHostMuteShowsMutedAndGuestCanUnmute() {
         ready()
         model.join()
