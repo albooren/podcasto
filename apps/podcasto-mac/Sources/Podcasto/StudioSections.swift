@@ -231,6 +231,12 @@ struct InviteCard: View {
             Text("Uzaktaki konuklar bağlantıyla Podcasto'dan katılır; her biri kendi Mac'inde kaydeder.")
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
+            if let message = room.errorMessage {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.warn)
+                    .font(.system(size: 12))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Button {
                 room.openRoom(for: studio)
             } label: {

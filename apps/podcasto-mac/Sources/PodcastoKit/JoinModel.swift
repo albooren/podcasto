@@ -196,8 +196,16 @@ public final class JoinModel: ObservableObject {
         }
     }
 
+    /// This Mac is recording a host take: joining as a guest would hide its stop control.
+    @Published public var hostTakeActive = false
+
+    /// Why "Katıl" is off for a reason other than the form.
+    public var joinBlockedReason: String? {
+        hostTakeActive ? "Bu Mac'te kayıt sürüyor. Konuk olarak katılmak için önce kaydı durdur." : nil
+    }
+
     public var canJoin: Bool {
-        phase == .greenRoom && invite != nil && consent
+        phase == .greenRoom && invite != nil && consent && !hostTakeActive
             && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 

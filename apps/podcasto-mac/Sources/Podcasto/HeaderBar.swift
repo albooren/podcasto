@@ -33,7 +33,7 @@ struct HeaderBar: View {
                 .foregroundStyle(running ? Theme.text : Color(hex: 0x6E7078))
                 .accessibilityLabel("Geçen süre \(elapsed)")
                 .fixedSize()
-            if isGuest { guestControls } else { hostControls }
+            if isGuest && !model.isRecording { guestControls } else { hostControls }
         }
         .padding(.horizontal, 24)
         .padding(.top, 34)

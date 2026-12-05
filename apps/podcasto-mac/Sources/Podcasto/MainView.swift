@@ -52,7 +52,10 @@ struct MainView: View {
         .onChange(of: UpdatePolicy.isGuestSession(join.phase), initial: true) { _, guest in
             model.guestSessionActive = guest
         }
-        .onChange(of: model.isRecording) { _, _ in refreshRecordings() }
+        .onChange(of: model.isRecording, initial: true) { _, recording in
+            join.hostTakeActive = recording
+            refreshRecordings()
+        }
         .onChange(of: model.interrupted) { _, _ in refreshRecordings() }
         .onChange(of: model.sessionsRoot) { _, _ in refreshRecordings() }
         .onChange(of: join.recordingElapsed == nil) { _, _ in refreshRecordings() }

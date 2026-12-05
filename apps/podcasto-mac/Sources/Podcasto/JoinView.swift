@@ -234,6 +234,10 @@ private struct JoinForm: View {
         if let text = join.videoText {
             Text(text).foregroundStyle(Theme.warn).font(.system(size: 12))
         }
+        if let reason = join.joinBlockedReason {
+            Label(reason, systemImage: "record.circle").foregroundStyle(Theme.warn)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 

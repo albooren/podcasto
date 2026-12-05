@@ -42,6 +42,16 @@ final class JoinModelTests: XCTestCase {
         XCTAssertTrue(model.canJoin)
     }
 
+    func testCannotJoinWhileThisMacRecordsAHostTake() {
+        ready()
+        model.hostTakeActive = true
+        XCTAssertFalse(model.canJoin)
+        XCTAssertNotNil(model.joinBlockedReason)
+        model.hostTakeActive = false
+        XCTAssertTrue(model.canJoin)
+        XCTAssertNil(model.joinBlockedReason)
+    }
+
     func testJoinWaitThenCall() {
         ready()
         model.device = "MOTIV Mix"
