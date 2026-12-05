@@ -115,9 +115,9 @@ public final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBufferD
     }
 
     /// Frames go to a new writer in `dir` until `stopRecording`.
-    public func startRecording(dir: URL) -> SegmentWriter? {
+    public func startRecording(dir: URL, camera: Int = 1) -> SegmentWriter? {
         guard let settings else { return nil }
-        let w = SegmentWriter(dir: dir, settings: settings)
+        let w = SegmentWriter(dir: dir, camera: camera, settings: settings)
         lock.withLock { writer = w }
         return w
     }

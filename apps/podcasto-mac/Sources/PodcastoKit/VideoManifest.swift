@@ -26,6 +26,11 @@ public struct VideoManifest: Codable, Equatable, Sendable {
 
     public static let fileName = "video.json"
 
+    /// Camera 1 writes `video.json`, camera n `video-NN.json`.
+    public static func fileName(camera: Int) -> String {
+        camera == 1 ? fileName : String(format: "video-%02d.json", camera)
+    }
+
     /// No more segments will be added.
     public var isFinal: Bool { !["recording", "withdrawing"].contains(state) }
 

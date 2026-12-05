@@ -15,6 +15,7 @@ public final class StudioModel: ObservableObject {
     public static let videoPresetKey = "videoPreset"
     public static let guestVideoMaxKey = "guestVideoMax"
     public static let cameraKey = "videoCamera"
+    public static let layoutKey = "studioLayout"
 
     @Published public var title = ""
     @Published public private(set) var devices: [DeviceInfo] = []
@@ -52,16 +53,20 @@ public final class StudioModel: ObservableObject {
     private var videoBytesPerSecond: Double = 0
     /// The last camera job (start, stop, failure); tests await it.
     private(set) var videoTask: Task<Void, Never>?
+    private let makeCamera: () -> any VideoRecorderAPI
+    private var rig: [RigCamera] = []
 
     /// True while a recording holds off idle sleep and App Nap.
     public var isPreventingSleep: Bool { activity != nil }
 
     public init(engine: any EngineAPI = FFIEngine(), defaults: UserDefaults = .standard, synthetic: Int? = nil,
-                video: (any VideoRecorderAPI)? = nil) {
+                video: (any VideoRecorderAPI)? = nil,
+                makeCamera: (() -> any VideoRecorderAPI)? = nil) {
         self.engine = engine
         self.defaults = defaults
         self.synthetic = synthetic
         self.video = video ?? CameraRecorder()
+        self.makeCamera = makeCamera ?? { CameraRecorder() }
         self.video.onFailure = { [weak self] reason in self?.videoFailed(reason) }
     }
 
@@ -81,6 +86,28 @@ public final class StudioModel: ObservableObject {
             objectWillChange.send()
             defaults.set(newValue.rawValue, forKey: Self.guestVideoMaxKey)
         }
+    }
+
+    /// Who sits where and which cameras film them; with any camera in it, a take records
+    /// every planned camera instead of the single camera below.
+    public var layout: StudioLayout {
+        get {
+            defaults.data(forKey: Self.layoutKey).flatMap { try? JSONDecoder().decode(StudioLayout.self, from: $0) }
+                ?? StudioLayout()
+        }
+        set {
+            objectWillChange.send()
+            defaults.set(try? JSONEncoder().encode(newValue), forKey: Self.layoutKey)
+        }
+    }
+
+    /// The cameras the next take records (empty: the single-camera setting applies).
+    public var plannedCameras: [PlannedCamera] {
+        layout.plan(labels: labels, cameras: video.cameras())
+    }
+
+    public var layoutWarnings: [String] {
+        layout.warnings(labels: labels, cameras: video.cameras(), preset: videoPreset)
     }
 
     /// Camera unique ID; nil is the system default camera.
@@ -255,12 +282,17 @@ public final class StudioModel: ObservableObject {
     }
 
     private func startVideo(dir: URL) {
+        let plan = plannedCameras
+        if !plan.isEmpty {
+            startCameras(plan, dir: dir)
+            return
+        }
         let (preset, camera) = (videoPreset, cameraID)
         let previous = videoTask
         videoTask = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            switch await video.start(dir: dir, preset: preset, cameraID: camera) {
+            switch await video.start(dir: dir, preset: preset, cameraID: camera, index: 1) {
             case .recording(let s):
                 videoBytesPerSecond = Double(s.bitrate) / 8
                 videoText = "Görüntü kaydediliyor · \(preset.title) · \(s.camera)"
@@ -274,7 +306,12 @@ public final class StudioModel: ObservableObject {
         let previous = videoTask
         videoTask = Task { [weak self] in
             await previous?.value
-            guard let self, videoBytesPerSecond > 0 else { return }
+            guard let self else { return }
+            if !rig.isEmpty {
+                await stopCameras()
+                return
+            }
+            guard videoBytesPerSecond > 0 else { return }
             let manifest = await video.stop()
             video.closePreview()
             videoBytesPerSecond = 0
@@ -283,6 +320,81 @@ public final class StudioModel: ObservableObject {
             } else {
                 videoText = "Görüntü kaydedildi"
             }
+        }
+    }
+
+    // MARK: Several cameras
+
+    private struct RigCamera {
+        let plan: PlannedCamera
+        let recorder: any VideoRecorderAPI
+        let bytesPerSecond: Double
+    }
+
+    /// The layout's cameras: each records on its own; one failing stops only itself.
+    private func startCameras(_ plan: [PlannedCamera], dir: URL) {
+        let preset = videoPreset
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try layout.layoutFile(labels: labels, plan: plan)
+                .write(to: dir.appendingPathComponent(StudioLayout.fileName), options: .atomic)
+        } catch {
+            errorMessage = "Stüdyo düzeni kayda yazılamadı: \(error.localizedDescription)"
+        }
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            var failures: [String] = []
+            for cam in plan {
+                let recorder = makeCamera()
+                recorder.onFailure = { [weak self, weak recorder] reason in
+                    guard let self, let recorder else { return }
+                    cameraFailed(recorder, reason)
+                }
+                switch await recorder.start(dir: dir, preset: preset, cameraID: cam.cameraID, index: cam.index) {
+                case .recording(let s):
+                    rig.append(RigCamera(plan: cam, recorder: recorder, bytesPerSecond: Double(s.bitrate) / 8))
+                case .failed(let reason):
+                    failures.append("\(cam.name): \(reason)")
+                }
+            }
+            videoBytesPerSecond = rig.reduce(0) { $0 + $1.bytesPerSecond }
+            if rig.isEmpty {
+                videoText = "Görüntü kaydı yok: " + failures.joined(separator: " · ")
+            } else {
+                let count = failures.isEmpty ? "\(rig.count)" : "\(rig.count)/\(plan.count)"
+                videoText = (["Görüntü kaydediliyor · \(count) kamera · \(preset.title)"] + failures)
+                    .joined(separator: " · ")
+            }
+        }
+    }
+
+    private func stopCameras() async {
+        var notes: [String] = []
+        let cameras = rig
+        rig = []
+        for cam in cameras {
+            let manifest = await cam.recorder.stop()
+            cam.recorder.closePreview()
+            if let manifest, manifest.state == "stopped" {
+                notes.append("\(cam.plan.name) durdu: \(manifest.reason ?? "bilinmeyen neden")")
+            }
+        }
+        videoBytesPerSecond = 0
+        videoText = (["Görüntü kaydedildi · \(cameras.count) kamera"] + notes).joined(separator: " · ")
+    }
+
+    private func cameraFailed(_ recorder: any VideoRecorderAPI, _ reason: String) {
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self, let i = rig.firstIndex(where: { $0.recorder === recorder }) else { return }
+            let cam = rig.remove(at: i)
+            await recorder.fail(reason: reason)
+            recorder.closePreview()
+            videoBytesPerSecond -= cam.bytesPerSecond
+            videoText = (videoText ?? "") + " · \(cam.plan.name) durdu: \(reason)"
         }
     }
 

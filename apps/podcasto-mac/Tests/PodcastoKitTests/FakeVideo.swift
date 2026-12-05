@@ -11,7 +11,9 @@ final class FakeVideo: VideoRecorderAPI {
     var onFailure: ((String) -> Void)?
     var previewSession: AVCaptureSession? { nil }
 
-    func cameras() -> [CameraInfo] { [CameraInfo(id: "c1", name: "FaceTime")] }
+    var cameraList = [CameraInfo(id: "c1", name: "FaceTime")]
+    var lastIndex: Int?
+    func cameras() -> [CameraInfo] { cameraList }
 
     func openPreview(cameraID: String?, preset: VideoPreset) async throws {
         calls.append("preview \(preset.rawValue)")
@@ -20,7 +22,8 @@ final class FakeVideo: VideoRecorderAPI {
 
     func closePreview() { calls.append("close") }
 
-    func start(dir: URL, preset: VideoPreset, cameraID: String?) async -> VideoStartOutcome {
+    func start(dir: URL, preset: VideoPreset, cameraID: String?, index: Int) async -> VideoStartOutcome {
+        lastIndex = index
         calls.append("start \(preset.rawValue) \(dir.lastPathComponent)")
         return outcome
     }

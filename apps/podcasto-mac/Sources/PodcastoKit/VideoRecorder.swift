@@ -21,7 +21,8 @@ public protocol VideoRecorderAPI: AnyObject {
     func closePreview()
     /// Records into `dir` (opening the camera if needed). On failure `video.json` is
     /// written with the reason, so a take that promised video still says what happened.
-    func start(dir: URL, preset: VideoPreset, cameraID: String?) async -> VideoStartOutcome
+    /// `index` numbers the camera's files (`video-NN-…`; 1 writes `video.json`).
+    func start(dir: URL, preset: VideoPreset, cameraID: String?, index: Int) async -> VideoStartOutcome
     /// Ends the take's video; the final `video.json` (nil if none was recording).
     func stop() async -> VideoManifest?
     func fail(reason: String) async
@@ -65,12 +66,12 @@ public final class CameraRecorder: VideoRecorderAPI {
         opened = nil
     }
 
-    public func start(dir: URL, preset: VideoPreset, cameraID: String?) async -> VideoStartOutcome {
+    public func start(dir: URL, preset: VideoPreset, cameraID: String?, index: Int) async -> VideoStartOutcome {
         do {
             guard preset != .off else { throw VideoCaptureError.noFormat("Görüntü kapalı") }
             guard await VideoCapture.requestAccess() else { throw VideoCaptureError.denied }
             try open(cameraID: cameraID, preset: preset)
-            guard let capture, let settings = capture.settings, let writer = capture.startRecording(dir: dir) else {
+            guard let capture, let settings = capture.settings, let writer = capture.startRecording(dir: dir, camera: index) else {
                 throw VideoCaptureError.noCamera
             }
             writer.onStopped = { [weak self] reason in
@@ -80,7 +81,7 @@ public final class CameraRecorder: VideoRecorderAPI {
             return .recording(settings)
         } catch {
             let reason = error.localizedDescription
-            let writer = SegmentWriter(dir: dir, settings: VideoSettings(camera: "", width: 0, height: 0, fps: 0,
+            let writer = SegmentWriter(dir: dir, camera: index, settings: VideoSettings(camera: "", width: 0, height: 0, fps: 0,
                                                                           codec: .h264, bitrate: 0))
             _ = await writer.fail(reason: reason)
             return .failed(reason)
