@@ -299,6 +299,34 @@ impl Inbox {
     pub fn all_done(&self) -> bool {
         !self.files.is_empty() && self.files.values().all(|f| f.done)
     }
+
+    /// The guest's take is here in full: `session.json` verified, and every track it
+    /// lists (`tracks[].file_name`) verified too.
+    pub fn complete(&self) -> bool {
+        if !self.files.get(MANIFEST).is_some_and(|f| f.done) {
+            return false;
+        }
+        #[derive(Deserialize)]
+        struct Track {
+            file_name: String,
+        }
+        #[derive(Deserialize)]
+        struct Manifest {
+            #[serde(default)]
+            tracks: Vec<Track>,
+        }
+        let Ok(text) = fs::read(self.dir.join(MANIFEST)) else {
+            return false;
+        };
+        let Ok(manifest) = serde_json::from_slice::<Manifest>(&text) else {
+            return false;
+        };
+        self.all_done()
+            && manifest
+                .tracks
+                .iter()
+                .all(|t| self.files.get(&t.file_name).is_some_and(|f| f.done))
+    }
 }
 
 fn sha256_of(r: &mut impl Read) -> io::Result<[u8; 32]> {
@@ -386,8 +414,27 @@ impl Outbox {
     }
 
     /// The next bytes the host does not have yet, if any.
+    /// Every track file is verified by the host; only then does `session.json` go, so
+    /// the host never sees a finished manifest before the tracks it names.
+    fn tracks_done(&self, files: &[String]) -> bool {
+        files
+            .iter()
+            .filter(|f| f.as_str() != MANIFEST)
+            .all(|f| self.done.contains(f))
+    }
+
+    /// Files to work on now: the tracks, and the manifest once they are all verified.
+    fn sendable(&self) -> Vec<String> {
+        let files = self.files();
+        let tracks_done = self.tracks_done(&files);
+        files
+            .into_iter()
+            .filter(|f| f != MANIFEST || tracks_done)
+            .collect()
+    }
+
     pub fn next_chunk(&mut self) -> Option<Chunk> {
-        for file in self.files() {
+        for file in self.sendable() {
             if self.done.contains(&file) {
                 continue;
             }
@@ -423,7 +470,7 @@ impl Outbox {
         if !self.finished {
             return Vec::new();
         }
-        self.files()
+        self.sendable()
             .into_iter()
             .filter(|f| !self.done.contains(f) && !self.finish_sent.contains(f))
             .filter(|f| {

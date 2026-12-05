@@ -177,9 +177,9 @@ Konuğun kaydı, kayıt sürerken parça parça host'a gönderilir; host kaydı 
       session.json                              remote bölümüyle (saat farkı)
 ```
 
-- **Doğrulama:** Konuk kaydı bitince her dosyanın son uzunluğu ve SHA-256 özeti gönderilir. Host dosyayı `.part` olarak yazar, özeti karşılaştırır ve yalnızca eşleşirse asıl adını verir. Panelde **Teslim alındı ✓** ancak bundan sonra görünür. Özet tutmazsa dosya baştan gönderilir.
+- **Doğrulama:** Konuk kaydı bitince her dosyanın son uzunluğu ve SHA-256 özeti gönderilir. `session.json` en son, bütün izler doğrulandıktan sonra gider; host, manifestin saydığı her iz gelmeden konuğu teslim alınmış saymaz. Host dosyayı `.part` olarak yazar, özeti karşılaştırır ve yalnızca eşleşirse asıl adını verir. Panelde **Teslim alındı ✓** ancak bundan sonra görünür. Özet tutmazsa dosya baştan gönderilir.
 - **Kopma:** Bağlantı koparsa konuk yeniden bağlanınca host'a ne kadarının ulaştığını sorar ve oradan devam eder.
-- **Canlı görüşme önce gelir:** Kayıt sürerken gönderim saniyede 1 MiB ile sınırlıdır (48 kHz / 24-bit'te yaklaşık 7 iz); kayıt bitince bağlantının izin verdiği hızla sürer.
+- **Canlı görüşme önce gelir:** Kayıt sürerken gönderim, dosyaların büyüme hızının iki katıyla sınırlıdır (en az 64 KiB/s); bir kopmadan sonra biriken kısım böylece görüşmeyi boğmadan yetişir. Aynı anda en çok iki parça yolda olur; host bir parçayı 60 saniyede alamazsa yalnızca o parça yeniden gönderilir, görüşme kopmaz. Kayıt bitince gönderim bağlantının izin verdiği hızla sürer.
 - **Host'un diski:** Boş alan 2 GiB'in altına inerse aktarım bekler ("Host'un diskinde yer kalmadı"), host'un kendi kaydı etkilenmez. Yer açılınca kendiliğinden devam eder.
 - **Güvenlik:** Yalnızca kabul edilmiş konuklar, yalnızca host'un başlattığı kayıtlar için ve yalnızca `track-NN-ad.wav` ve `session.json` adlı dosyalar gönderebilir. Konuk klasörünün yerini host belirler. Konuk başına bir kayıtta en çok 64 dosya, dosya başına en çok 4 GiB.
 - **Erken ayrılma:** Gönderim bitmeden **Ayrıl**, **Odayı kapat** ya da uygulamadan çıkış onay ister. Yarım kalan kayıt konuğun Mac'inde durur; konuk klasörünü (Finder'da göster) host'a başka bir yolla gönderebilir.

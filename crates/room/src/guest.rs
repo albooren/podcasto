@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use quinn::{Connection, VarInt};
 use serde::Serialize;
@@ -210,7 +210,7 @@ impl RoomGuest {
 
     /// Starts sending a take's folder to the host (growing files included).
     pub fn upload(&self, session_id: &str, dir: std::path::PathBuf) {
-        self.shared.uploads().add(session_id, dir);
+        self.shared.uploads().add(session_id, dir, Instant::now());
     }
 
     /// The take has ended: its files are final and `session.json` may be sent.

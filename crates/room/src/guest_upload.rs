@@ -1,19 +1,21 @@
 //! The guest's side of transfers: one outbox per take, what to send next, and how the
 //! host's answers move it along. Driven by an async loop in `guest.rs` while connected.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use quinn::Connection;
+use quinn::{Connection, SendStream};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::guest::GuestEvent;
 use crate::proto::{self, ChunkHeader, ControlMsg};
 use crate::transfer::{Chunk, FileState, Outbox, Refusal, file_finish_info};
 
-/// Upload rate while the take is still running, so the live call keeps its bandwidth.
-pub(crate) const PACED_BYTES_PER_SEC: u64 = 1 << 20;
+/// While the take runs, uploads go at twice the rate its files grow, so a backlog
+/// (after a reconnect) catches up without crowding the live call; never below this.
+const MIN_PACE: u64 = 64 * 1024;
 const QUERY_AGAIN: Duration = Duration::from_secs(2);
 const PAUSE_DISK_FULL: Duration = Duration::from_secs(2);
 const PAUSE_SHORT: Duration = Duration::from_secs(1);
@@ -31,9 +33,24 @@ struct Upload {
     finish_retry_at: Option<Instant>,
     failed: Option<String>,
     reported: Option<(u64, u64, bool, bool)>,
+    added_at: Instant,
+    /// Header, length and hash of finished files: hashing gigabytes once is enough.
+    finish_cache: HashMap<String, FinishInfo>,
 }
 
+pub(crate) type FinishInfo = (Vec<u8>, u64, [u8; 32]);
+
 impl Upload {
+    /// Bytes per second for the next chunk; `None` once the take is finished.
+    fn pace(&self, now: Instant) -> Option<u64> {
+        if self.outbox.is_finished() {
+            return None;
+        }
+        let (_, on_disk) = self.outbox.progress();
+        let secs = (now - self.added_at).as_secs_f64().max(1.0);
+        Some(((2.0 * on_disk as f64 / secs) as u64).max(MIN_PACE))
+    }
+
     fn active(&self, now: Instant) -> bool {
         self.failed.is_none()
             && !self.outbox.all_done()
@@ -47,12 +64,13 @@ pub(crate) enum Action {
     Chunk {
         session_id: String,
         chunk: Chunk,
-        paced: bool,
+        pace: Option<u64>,
     },
     Finish {
         session_id: String,
         dir: PathBuf,
         file: String,
+        cached: Option<FinishInfo>,
     },
 }
 
@@ -63,7 +81,7 @@ pub(crate) struct Uploads {
 }
 
 impl Uploads {
-    pub fn add(&mut self, session_id: &str, dir: PathBuf) {
+    pub fn add(&mut self, session_id: &str, dir: PathBuf, now: Instant) {
         if self.list.iter().any(|u| u.session_id == session_id) {
             return;
         }
@@ -76,6 +94,8 @@ impl Uploads {
             finish_retry_at: None,
             failed: None,
             reported: None,
+            added_at: now,
+            finish_cache: HashMap::new(),
         });
     }
 
@@ -127,8 +147,11 @@ impl Uploads {
         };
         match refusal {
             Refusal::Incomplete { .. } => {
+                // Data the host lacks is resent from its count (overlap is harmless).
                 u.outbox.finish_refused(file);
                 u.finish_retry_at = Some(now + FINISH_RETRY);
+                u.synced = false;
+                u.query_at = None;
             }
             Refusal::Gap { .. } => u.synced = false,
             Refusal::DiskFull => {
@@ -156,11 +179,12 @@ impl Uploads {
                 }
                 continue;
             }
+            let pace = u.pace(now);
             if let Some(chunk) = u.outbox.next_chunk() {
                 return Action::Chunk {
                     session_id: u.session_id.clone(),
                     chunk,
-                    paced: !u.outbox.is_finished(),
+                    pace,
                 };
             }
             if u.finish_retry_at.is_none_or(|t| now >= t)
@@ -170,11 +194,25 @@ impl Uploads {
                 return Action::Finish {
                     session_id: u.session_id.clone(),
                     dir: u.outbox.dir().to_path_buf(),
+                    cached: u.finish_cache.get(&file).cloned(),
                     file,
                 };
             }
         }
         Action::Idle
+    }
+
+    pub fn cache_finish(&mut self, session_id: &str, file: &str, info: FinishInfo) {
+        if let Some(u) = self.get(session_id) {
+            u.finish_cache.insert(file.to_string(), info);
+        }
+    }
+
+    /// The host stopped reading a chunk stream: fetch its counts and go on from there.
+    pub fn stream_dropped(&mut self) {
+        for u in &mut self.list {
+            u.synced = false;
+        }
     }
 
     pub fn finish_failed(&mut self, session_id: &str, file: &str, now: Instant) {
@@ -221,17 +259,20 @@ pub(crate) trait UploadHost: Send + Sync + 'static {
     fn emit(&self, e: GuestEvent);
 }
 
-/// Sends chunks and final steps for as long as this connection lasts.
+/// Sends chunks and final steps for as long as this connection lasts. At most two
+/// chunk streams are in flight, so the host reads each one soon after it was opened.
 pub(crate) async fn run<H: UploadHost>(
     host: Arc<H>,
     conn: Connection,
     tx: UnboundedSender<ControlMsg>,
 ) {
     host.uploads().reconnected();
+    let mut in_flight: Option<SendStream> = None;
     loop {
         let now = Instant::now();
         let action = host.uploads().next_action(now);
-        for e in host.uploads().progress(now) {
+        let events = host.uploads().progress(now);
+        for e in events {
             host.emit(e);
         }
         match action {
@@ -244,54 +285,152 @@ pub(crate) async fn run<H: UploadHost>(
             Action::Chunk {
                 session_id,
                 chunk,
-                paced,
+                pace,
             } => {
-                let header = ChunkHeader {
-                    session_id,
-                    file: chunk.file,
-                    offset: chunk.offset,
-                    len: chunk.bytes.len() as u32,
-                };
-                let Ok(mut send) = conn.open_uni().await else {
+                let len = chunk.bytes.len();
+                let Some(send) = send_chunk(&conn, session_id, chunk).await else {
                     return;
                 };
-                if proto::write_chunk(&mut send, &header, &chunk.bytes)
-                    .await
-                    .is_err()
-                    || send.finish().is_err()
+                if let Some(previous) = in_flight.replace(send)
+                    && !settled(&*host, previous).await
                 {
                     return;
                 }
-                if paced {
-                    let secs = chunk.bytes.len() as f64 / PACED_BYTES_PER_SEC as f64;
-                    tokio::time::sleep(Duration::from_secs_f64(secs)).await;
+                if let Some(rate) = pace {
+                    tokio::time::sleep(Duration::from_secs_f64(len as f64 / rate as f64)).await;
                 }
             }
             Action::Finish {
                 session_id,
                 dir,
                 file,
+                cached,
             } => {
-                let f = file.clone();
-                let info = tokio::task::spawn_blocking(move || file_finish_info(&dir, &f)).await;
-                match info {
-                    Ok(Ok((header, length, sha))) => {
-                        let msg = ControlMsg::TransferFinish {
-                            session_id,
-                            file,
-                            header: hex::encode(header),
-                            length,
-                            sha256: hex::encode(sha),
-                        };
-                        if tx.send(msg).is_err() {
-                            return;
+                // The host should hold every byte before it checks the hash.
+                if let Some(previous) = in_flight.take()
+                    && !settled(&*host, previous).await
+                {
+                    return;
+                }
+                let info = match cached {
+                    Some(info) => Ok(info),
+                    None => {
+                        let f = file.clone();
+                        match tokio::task::spawn_blocking(move || file_finish_info(&dir, &f)).await
+                        {
+                            Ok(Ok(info)) => {
+                                host.uploads()
+                                    .cache_finish(&session_id, &file, info.clone());
+                                Ok(info)
+                            }
+                            _ => Err(()),
                         }
                     }
-                    _ => host
-                        .uploads()
-                        .finish_failed(&session_id, &file, Instant::now()),
+                };
+                let Ok((header, length, sha)) = info else {
+                    host.uploads()
+                        .finish_failed(&session_id, &file, Instant::now());
+                    continue;
+                };
+                let msg = ControlMsg::TransferFinish {
+                    session_id,
+                    file,
+                    header: hex::encode(header),
+                    length,
+                    sha256: hex::encode(sha),
+                };
+                if tx.send(msg).is_err() {
+                    return;
                 }
             }
+        }
+    }
+}
+
+async fn send_chunk(conn: &Connection, session_id: String, chunk: Chunk) -> Option<SendStream> {
+    let header = ChunkHeader {
+        session_id,
+        file: chunk.file,
+        offset: chunk.offset,
+        len: chunk.bytes.len() as u32,
+    };
+    let mut send = conn.open_uni().await.ok()?;
+    proto::write_chunk(&mut send, &header, &chunk.bytes)
+        .await
+        .ok()?;
+    send.finish().ok()?;
+    Some(send)
+}
+
+/// Waits until the host has all of a chunk stream. `false`: the connection is gone.
+/// A stream the host stopped (it took too long) means its counts must be fetched again.
+async fn settled<H: UploadHost>(host: &H, send: SendStream) -> bool {
+    match send.stopped().await {
+        Ok(None) => true,
+        Ok(Some(_)) => {
+            host.uploads().stream_dropped();
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn take(dir: &std::path::Path, data_bytes: usize) -> Uploads {
+        std::fs::write(dir.join("track-01-a.wav"), vec![7u8; 128 + data_bytes]).unwrap();
+        Uploads::default()
+    }
+
+    #[test]
+    fn incomplete_refusal_fetches_the_hosts_counts_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ups = take(tmp.path(), 1000);
+        let t0 = Instant::now();
+        ups.add("s", tmp.path().to_path_buf(), t0);
+        ups.finish("s");
+        ups.on_state("s", &[]);
+        let refusal = Refusal::Incomplete { received: 128 };
+        ups.on_refused("s", "track-01-a.wav", &refusal, t0);
+        assert!(matches!(ups.next_action(t0), Action::Query(_)));
+    }
+
+    #[test]
+    fn finish_info_is_hashed_once_per_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ups = take(tmp.path(), 10);
+        let t0 = Instant::now();
+        ups.add("s", tmp.path().to_path_buf(), t0);
+        ups.finish("s");
+        ups.on_state("s", &[]);
+        while matches!(ups.next_action(t0), Action::Chunk { .. }) {}
+        let info = file_finish_info(tmp.path(), "track-01-a.wav").unwrap();
+        ups.cache_finish("s", "track-01-a.wav", info.clone());
+        ups.finish_failed("s", "track-01-a.wav", t0);
+        let later = t0 + Duration::from_secs(5);
+        match ups.next_action(later) {
+            Action::Finish { cached, .. } => assert_eq!(cached, Some(info)),
+            _ => panic!("expected a finish"),
+        }
+    }
+
+    #[test]
+    fn running_take_is_paced_at_twice_its_growth() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ups = take(tmp.path(), 1_440_000);
+        let t0 = Instant::now();
+        ups.add("s", tmp.path().to_path_buf(), t0);
+        ups.on_state("s", &[]);
+        match ups.next_action(t0 + Duration::from_secs(10)) {
+            Action::Chunk { pace, .. } => assert_eq!(pace, Some(288_000)),
+            _ => panic!("expected a chunk"),
+        }
+        ups.finish("s");
+        match ups.next_action(t0 + Duration::from_secs(10)) {
+            Action::Chunk { pace, .. } => assert_eq!(pace, None, "finished takes go unpaced"),
+            _ => panic!("expected a chunk"),
         }
     }
 }

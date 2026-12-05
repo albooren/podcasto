@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crate::host::HostEvent;
 use crate::proto::ControlMsg;
-use crate::transfer::{Inbox, MANIFEST, Refusal};
+use crate::transfer::{Inbox, Refusal};
 
 const ACK_EVERY: Duration = Duration::from_millis(500);
 const EVENT_EVERY: Duration = Duration::from_secs(1);
@@ -25,7 +25,8 @@ struct Entry {
     pid: u32,
     last_ack: Option<Instant>,
     last_event: Option<Instant>,
-    last_refusal: Option<Instant>,
+    /// When the last refusal of each kind went out (one kind does not hide another).
+    last_refusal: HashMap<std::mem::Discriminant<Refusal>, Instant>,
 }
 
 impl Entry {
@@ -37,7 +38,7 @@ impl Entry {
     }
 
     fn done(&self) -> bool {
-        self.inbox.all_done() && self.inbox.state().iter().any(|f| f.file == MANIFEST)
+        self.inbox.complete()
     }
 
     fn event(&self, state: &str, message: Option<String>) -> HostEvent {
@@ -142,7 +143,7 @@ impl HostUploads {
                     pid,
                     last_ack: None,
                     last_event: None,
-                    last_refusal: None,
+                    last_refusal: HashMap::new(),
                 }))
             });
         Ok(Arc::clone(e))
@@ -158,10 +159,14 @@ impl HostUploads {
         let now = Instant::now();
         let mut reply = Reply::default();
         if let Some(e) = entry {
-            if e.last_refusal.is_some_and(|t| now - t < REFUSAL_EVERY) {
+            let kind = std::mem::discriminant(&r);
+            if e.last_refusal
+                .get(&kind)
+                .is_some_and(|t| now - *t < REFUSAL_EVERY)
+            {
                 return reply;
             }
-            e.last_refusal = Some(now);
+            e.last_refusal.insert(kind, now);
             if matches!(r, Refusal::DiskFull) || !r.is_temporary() {
                 reply.event = Some(e.event("refused", Some(r.message())));
             }
@@ -252,7 +257,7 @@ impl HostUploads {
             },
             Err(r) => {
                 // Not throttled: the guest waits for this answer to retry.
-                e.last_refusal = None;
+                e.last_refusal.clear();
                 self.refused(Some(&mut e), session_id, file, r)
             }
         }

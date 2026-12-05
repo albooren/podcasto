@@ -245,17 +245,19 @@ fn outbox_skips_header_zone_never_reads_past_eof_and_holds_manifest() {
     assert!(out.next_chunk().is_none());
     assert!(out.ready_to_finish().is_empty(), "take still running");
     out.set_finished();
+    assert!(out.next_chunk().is_none(), "manifest waits for the track");
+    assert_eq!(out.ready_to_finish(), vec!["track-01-a.wav".to_string()]);
+    out.ack(&[FileState {
+        file: "track-01-a.wav".into(),
+        received: data.len() as u64,
+        done: true,
+    }]);
     let c = out.next_chunk().unwrap();
     assert_eq!(
         (c.file.as_str(), c.offset, c.bytes.as_slice()),
         ("session.json", 0, &b"{}"[..])
     );
-    let mut ready = out.ready_to_finish();
-    ready.sort();
-    assert_eq!(
-        ready,
-        vec!["session.json".to_string(), "track-01-a.wav".to_string()]
-    );
+    assert_eq!(out.ready_to_finish(), vec!["session.json".to_string()]);
     let (header, len, digest) = out.finish_info("track-01-a.wav").unwrap();
     assert_eq!(
         (header.as_slice(), len, digest),
@@ -348,4 +350,40 @@ fn reconnect_resync_resends_what_the_host_lacks() {
             ("track-02-b.wav".into(), HEADER_ZONE)
         ]
     );
+}
+
+#[test]
+fn manifest_goes_last_after_every_track_is_verified() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("track-01-a.wav"), wav_bytes(5000)).unwrap();
+    fs::write(tmp.path().join("session.json"), b"{}").unwrap();
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    let files: Vec<String> = std::iter::from_fn(|| out.next_chunk())
+        .map(|c| c.file)
+        .collect();
+    assert!(files.iter().all(|f| f != "session.json"), "{files:?}");
+    assert_eq!(out.ready_to_finish(), vec!["track-01-a.wav".to_string()]);
+    out.mark_finish_sent("track-01-a.wav");
+    assert!(out.ready_to_finish().is_empty());
+    out.ack(&[FileState {
+        file: "track-01-a.wav".into(),
+        received: 5000,
+        done: true,
+    }]);
+    assert_eq!(out.next_chunk().unwrap().file, "session.json");
+    assert_eq!(out.ready_to_finish(), vec!["session.json".to_string()]);
+}
+
+#[test]
+fn inbox_is_complete_only_with_every_track_the_manifest_names() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut inbox = Inbox::new(tmp.path().to_path_buf(), 0, plenty);
+    let json =
+        br#"{"tracks":[{"file_name":"track-01-a.wav"},{"file_name":"track-02-b.wav"}]}"#.to_vec();
+    deliver(&mut inbox, "track-01-a.wav", &wav_bytes(1000));
+    deliver(&mut inbox, "session.json", &json);
+    assert!(!inbox.complete(), "track 2 never arrived");
+    deliver(&mut inbox, "track-02-b.wav", &wav_bytes(1000));
+    assert!(inbox.complete());
 }

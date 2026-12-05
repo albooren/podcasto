@@ -755,9 +755,17 @@ fn transfer_step(
 async fn receive_chunks(shared: Arc<Shared>, pid: u32, conn: Connection, tx: Sender<ControlMsg>) {
     while let Ok(mut recv) = conn.accept_uni().await {
         let chunk = tokio::time::timeout(CHUNK_TIMEOUT, proto::read_chunk(&mut recv)).await;
-        let Ok(Ok((head, bytes))) = chunk else {
-            conn.close(VarInt::from_u32(3), b"bad chunk");
-            return;
+        let (head, bytes) = match chunk {
+            Ok(Ok(c)) => c,
+            // A slow link: drop just this stream; the guest asks for counts and resends.
+            Err(_) => {
+                let _ = recv.stop(VarInt::from_u32(4));
+                continue;
+            }
+            Ok(Err(_)) => {
+                conn.close(VarInt::from_u32(3), b"bad chunk");
+                return;
+            }
         };
         let Some(name) = admitted_name(&shared, pid, &conn) else {
             deliver(&shared, &tx, &conn, not_admitted(head.session_id));

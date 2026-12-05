@@ -62,8 +62,10 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     private var audio: (any LiveAudioAPI)?
     private var statuses: [UInt32: GuestRecordingStatus] = [:]
     private var offlineSince: [UInt32: Date] = [:]
-    private var transfers: [UInt32: GuestTransferStatus] = [:]
-    private var currentSession: String?
+    /// Per guest, per take: a take can still be arriving while the next one records.
+    private var transfers: [UInt32: [String: GuestTransferStatus]] = [:]
+    /// Takes in the order they started, to show the oldest one still arriving.
+    private var sessionOrder: [String] = []
 
     public init(factory: any RoomFactory = FFIRoomFactory(),
                 makeAudio: @escaping LiveAudioMaker = { LiveAudio(transport: $0) }) {
@@ -103,15 +105,12 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         statuses = [:]
         offlineSince = [:]
         transfers = [:]
-        currentSession = nil
+        sessionOrder = []
     }
 
     /// Some guest's files for the current take have not all been verified yet.
     public var hasPendingTransfers: Bool {
-        guests.contains { guest in
-            if case .done = guest.transfer { return false }
-            return guest.transfer != nil
-        }
+        transfers.values.contains { takes in takes.values.contains { $0.state != "done" } }
     }
 
     public func applyAddress() {
@@ -126,8 +125,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     public func mute(_ id: UInt32) { perform { try room?.mute(id) } }
 
     public func recordingStarted(sessionId: String, dir: URL?) {
-        currentSession = sessionId
-        transfers = [:]
+        if !sessionOrder.contains(sessionId) { sessionOrder.append(sessionId) }
         perform { _ = try room?.startRecording(sessionId: sessionId, dir: dir) }
     }
     public func recordingStopped() { perform { try room?.stopRecording() } }
@@ -149,7 +147,9 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
                 switch event {
                 case .guestStatus(let id, let status): statuses[id] = status
                 case .guestTransfer(let id, let status):
-                    if status.sessionId == currentSession { transfers[id] = status }
+                    if sessionOrder.contains(status.sessionId) {
+                        transfers[id, default: [:]][status.sessionId] = status
+                    }
                 case .guestDisconnected(let id): offlineSince[id] = now
                 case .guestReconnected(let id), .guestAdmitted(let id): offlineSince[id] = nil
                 case .guestLeft(let id):
@@ -179,7 +179,9 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         } else {
             badge = .connected
         }
-        let transfer: GuestRow.Transfer? = transfers[p.participantId].map { t in
+        let takes = sessionOrder.compactMap { transfers[p.participantId]?[$0] }
+        let shown = takes.first { $0.state != "done" } ?? takes.last
+        let transfer: GuestRow.Transfer? = shown.map { t in
             switch t.state {
             case "done": .done
             case "refused": .refused(t.message ?? "Aktarım reddedildi.")

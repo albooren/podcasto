@@ -143,4 +143,21 @@ final class RoomModelTests: XCTestCase {
         studio.start(now: t0)
         XCTAssertEqual(factory.host.lastStartDir, studio.sessionDir)
     }
+
+    func testEarlierTakeStillArrivingKeepsWarningAfterNextTakeStarts() {
+        model.open(title: "x")
+        factory.host.participants = [ParticipantInfo(participantId: 1, name: "Deniz", state: "admitted", muted: false)]
+        model.recordingStarted(sessionId: "s1", dir: nil)
+        factory.host.pending = [.guestTransfer(1, GuestTransferStatus(
+            sessionId: "s1", receivedBytes: 10, filesDone: 0, filesTotal: 1, state: "receiving", message: nil))]
+        model.tick(now: t0)
+        model.recordingStarted(sessionId: "s2", dir: nil)
+        model.tick(now: t0)
+        XCTAssertTrue(model.hasPendingTransfers, "take 1 has not arrived yet")
+        XCTAssertEqual(model.guests.first?.transfer, .receiving(bytes: 10))
+        factory.host.pending = [.guestTransfer(1, GuestTransferStatus(
+            sessionId: "s1", receivedBytes: 20, filesDone: 2, filesTotal: 2, state: "done", message: nil))]
+        model.tick(now: t0)
+        XCTAssertFalse(model.hasPendingTransfers)
+    }
 }
