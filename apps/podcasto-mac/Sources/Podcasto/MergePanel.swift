@@ -42,6 +42,9 @@ struct MergePanel: View {
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.warn)
                 }
+                if let program = merge.programText {
+                    Text(program).font(.system(size: 12))
+                }
                 if report.timeline != nil {
                     Text("proje.fcpxml: izler ve görüntüler tek zaman çizgisinde (Final Cut Pro, DaVinci Resolve). Görüntü dosyaları yerinde kalır; oturum klasörünü taşımayın.")
                         .font(.system(size: 11)).foregroundStyle(Theme.muted)

@@ -1,3 +1,4 @@
+import AVFoundation
 import Combine
 import Foundation
 
@@ -104,6 +105,11 @@ public final class StudioModel: ObservableObject {
     /// The cameras the next take records (empty: the single-camera setting applies).
     public var plannedCameras: [PlannedCamera] {
         layout.plan(labels: labels, cameras: video.cameras())
+    }
+
+    /// The cameras recording now, for the preview tiles.
+    public var previewSessions: [AVCaptureSession] {
+        rig.isEmpty ? [video.previewSession].compactMap { $0 } : rig.compactMap(\.recorder.previewSession)
     }
 
     public var layoutWarnings: [String] {
