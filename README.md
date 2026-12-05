@@ -111,7 +111,7 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 ```
 ┌────────────────┬ Bölüm 42: Konuk ──── 00:42:17  ● Kayıtta · 2 kanal  [İşaret] [■ Basılı tut] ┐
 │ ● Stüdyo       │ GİRİŞ                MOTIV Mix · 2 kanal  │  KAYIT SAĞLIĞI                │
-│   Konuk davet et│ ☑ Kanal 1  [Sen  ]  ████████████▌  −12 dB │  ● Disk   3 sa 10 dk yer var  │
+│   Konuk davet │ ☑ Kanal 1  [Sen  ]  ████████████▌  −12 dB │  ● Disk   3 sa 10 dk yer var  │
 │   Davete katıl │ ☑ Kanal 2  [Çağrı]  █████████▌     −20 dB │  ● Kayıp örnek 0              │
 │   Kayıtlar   1 │                                           │  İŞARETLER 00:12:04 Güzel an  │
 │ Ayarlar        │                                           │                               │
