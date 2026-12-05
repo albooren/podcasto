@@ -491,3 +491,58 @@ fn status_after_self_stop_is_not_running() {
     assert!(status.failure.is_none());
     assert_eq!(rec.stop().unwrap().frames_written, 4_801);
 }
+
+// ---- studio app: markers ----
+
+#[test]
+fn markers_are_saved_with_position() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("markers");
+    let cfg = RecordConfig {
+        title: Some("Bölüm 42".to_string()),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    let marker = rec.add_marker("");
+    assert!(marker.at_frame > 0);
+    rec.set_marker_label(0, "Güzel an").unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let summary = rec.stop().unwrap();
+    let m = SessionManifest::read(&out).unwrap();
+    assert_eq!(m.title.as_deref(), Some("Bölüm 42"));
+    assert_eq!(m.markers.len(), 1);
+    assert_eq!(m.markers[0].label, "Güzel an");
+    assert_eq!(m.markers[0].at_frame, marker.at_frame);
+    assert!(m.markers[0].at_frame <= summary.frames_written);
+}
+
+#[test]
+fn markers_reach_checkpoint() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("marker checkpoint");
+    let cfg = RecordConfig {
+        flush_interval: Duration::from_millis(100),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    rec.add_marker("Kes: telefon çaldı");
+    thread::sleep(Duration::from_millis(300));
+    let mid = SessionManifest::read(&out).unwrap();
+    assert_eq!(mid.state, SessionState::Recording);
+    assert_eq!(mid.markers.len(), 1);
+    rec.stop().unwrap();
+}
+
+#[test]
+fn set_marker_label_rejects_unknown_index() {
+    let tmp = temp_dir();
+    let rec = Recorder::start(
+        Box::new(SyntheticSource::new(1)),
+        config(tmp.path().join("no marker"), &[]),
+    )
+    .unwrap();
+    let err = rec.set_marker_label(3, "x").unwrap_err();
+    assert!(matches!(err, RecorderError::NoSuchMarker(3)), "{err}");
+    rec.stop().unwrap();
+}

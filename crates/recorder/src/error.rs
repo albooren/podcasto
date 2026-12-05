@@ -35,6 +35,8 @@ pub enum RecorderError {
         .0.display()
     )]
     SessionInProgress(PathBuf),
+    #[error("no marker with index {0}")]
+    NoSuchMarker(usize),
     #[error("audio device error: {0}")]
     Audio(String),
     #[error("session manifest error: {0}")]

@@ -24,9 +24,20 @@ pub enum SessionState {
 }
 
 /// Everything later stages (sync, merge) need to know about a local recording.
+/// A point on the session timeline that the host flagged (⌘M in the studio).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Marker {
+    /// Timeline frame (48 kHz) when it was added.
+    pub at_frame: u64,
+    pub label: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionManifest {
     pub format_version: u32,
+    /// Episode title given in the studio, if any.
+    #[serde(default)]
+    pub title: Option<String>,
     pub device: String,
     pub sample_rate: u32,
     pub bit_depth: u16,
@@ -43,6 +54,8 @@ pub struct SessionManifest {
     /// Device-reported glitches (non-fatal).
     #[serde(default)]
     pub xruns: u64,
+    #[serde(default)]
+    pub markers: Vec<Marker>,
     pub state: SessionState,
     pub stop_reason: Option<String>,
 }
@@ -74,6 +87,7 @@ mod tests {
     fn sample() -> SessionManifest {
         SessionManifest {
             format_version: 1,
+            title: None,
             device: "Scarlett 8i6".to_string(),
             sample_rate: 48_000,
             bit_depth: 24,
@@ -84,6 +98,7 @@ mod tests {
             dropped_frames: 0,
             gaps: Vec::new(),
             xruns: 0,
+            markers: Vec::new(),
             state: SessionState::Recording,
             stop_reason: None,
         }
