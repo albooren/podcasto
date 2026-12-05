@@ -117,3 +117,34 @@ final class PlayoutTests: XCTestCase {
         XCTAssertEqual(out.suffix(10), [Float](repeating: 0, count: 10)[...])
     }
 }
+
+final class VoiceProcessingFallbackTests: XCTestCase {
+    struct Refused: Error {}
+
+    func testUsesEchoCancellationWhenItStarts() throws {
+        var attempts: [Bool] = []
+        var resets = 0
+        let cancelled = try VoiceProcessingFallback.start({ attempts.append($0) }, reset: { resets += 1 })
+        XCTAssertTrue(cancelled)
+        XCTAssertEqual(attempts, [true])
+        XCTAssertEqual(resets, 0)
+    }
+
+    func testFallsBackWithoutEchoCancellation() throws {
+        var attempts: [Bool] = []
+        var resets = 0
+        let cancelled = try VoiceProcessingFallback.start({ vp in
+            attempts.append(vp)
+            if vp { throw Refused() }
+        }, reset: { resets += 1 })
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(attempts, [true, false])
+        XCTAssertEqual(resets, 1)
+    }
+
+    func testThrowsWhenNeitherStarts() {
+        XCTAssertThrowsError(try VoiceProcessingFallback.start({ _ in throw Refused() }, reset: {})) {
+            XCTAssertTrue($0 is Refused)
+        }
+    }
+}

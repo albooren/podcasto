@@ -34,6 +34,19 @@ final class RoomModelTests: XCTestCase {
         XCTAssertNotNil(model.errorMessage)
     }
 
+    func testNoEchoCancellationWarnsAboutHeadphones() {
+        audio.echoCancelled = false
+        model.open(title: "x")
+        XCTAssertTrue(audio.started)
+        XCTAssertEqual(model.liveAudioNote, LiveAudioNote.noEchoCancellation)
+        XCTAssertNil(model.errorMessage)
+    }
+
+    func testEchoCancellationNeedsNoNote() {
+        model.open(title: "x")
+        XCTAssertNil(model.liveAudioNote)
+    }
+
     func testEditedAddressRebuildsLink() {
         model.open(title: "x")
         model.address = " 100.64.0.2:4000 "

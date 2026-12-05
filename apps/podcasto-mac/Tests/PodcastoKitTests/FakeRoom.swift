@@ -7,6 +7,7 @@ final class FakeLiveAudio: LiveAudioAPI, @unchecked Sendable {
     var startError: Error?
     var muted = false
     var peak: Float = 0.5
+    var echoCancelled = true
     func start() throws {
         if let startError { throw startError }
         started = true

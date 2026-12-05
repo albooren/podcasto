@@ -41,6 +41,8 @@ public final class JoinModel: ObservableObject {
     /// Set when leaving was asked while a transfer is pending; the view confirms.
     @Published public var confirmLeave = false
     @Published public var errorMessage: String?
+    /// Shown with the call when it runs without echo cancellation.
+    @Published public private(set) var liveAudioNote: String?
     /// The guest's separate consent to record video. Off by default; no camera without it.
     @Published public private(set) var videoConsent = false
     /// The guest's video quality (the host's cap may lower it).
@@ -331,6 +333,7 @@ public final class JoinModel: ObservableObject {
         }
         audio?.stop()
         audio = nil
+        liveAudioNote = nil
         room?.close()
         room = nil
         reconnecting = false
@@ -344,6 +347,7 @@ public final class JoinModel: ObservableObject {
         audio.muted = muted
         do {
             try audio.start()
+            liveAudioNote = audio.echoCancelled ? nil : LiveAudioNote.noEchoCancellation
         } catch {
             errorMessage = "Canlı ses açılamadı: \(error.localizedDescription). Kayıt yine de çalışır."
         }
