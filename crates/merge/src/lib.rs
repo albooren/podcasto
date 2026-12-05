@@ -11,6 +11,7 @@ pub mod fit;
 pub mod layout;
 pub mod loudness;
 mod package;
+pub mod program;
 pub mod resample;
 pub mod video;
 

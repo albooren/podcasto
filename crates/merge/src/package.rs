@@ -12,6 +12,7 @@ use crate::align::{Confidence, Method, Placement, place};
 use crate::fcpxml::{self, AudioClip};
 use crate::layout::Layout;
 use crate::loudness::{Gain, Meter};
+use crate::program::{ProgramReport, Shot, WINDOW_S, activity, cut, cut_list, summary};
 use crate::resample::render_into;
 use crate::video::{Clip, Labels, VideoReport, place_person};
 use recorder::manifest::MANIFEST_FILE;
@@ -24,6 +25,7 @@ const MIX_FILE: &str = "karisim.wav";
 const LABELS_FILE: &str = "isaretler.txt";
 const REPORT_FILE: &str = "birlestirme.json";
 const TIMELINE_FILE: &str = "proje.fcpxml";
+const CUT_LIST_FILE: &str = "gecisler.txt";
 const BLOCK: usize = 48_000;
 const FULL_SCALE: f32 = 8_388_608.0;
 
@@ -86,6 +88,9 @@ pub struct Report {
     pub video: Vec<VideoReport>,
     /// `proje.fcpxml` in the package.
     pub timeline: PathBuf,
+    /// The automatic cut (`Program (otomatik)` in `proje.fcpxml`, `gecisler.txt`); none
+    /// without video.
+    pub program: Option<ProgramReport>,
 }
 
 /// Someone whose video may belong to the take: their folder, manifest and placement.
@@ -101,6 +106,10 @@ struct Source {
     path: PathBuf,
     placement: Placement,
     gaps: Vec<[f64; 2]>,
+    /// Index into the take's people (0: the host's Mac).
+    owner: usize,
+    /// 1-based track of its owner's session.
+    track: usize,
 }
 
 /// Merges the take in `dir` (the host's session folder) into `dir/teslim/`.
@@ -131,7 +140,8 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     fs::create_dir_all(&part)?;
     let mut reports = Vec::new();
     let mut written = Vec::new();
-    for source in &sources {
+    let mut written_from: Vec<(usize, PathBuf)> = Vec::new();
+    for (si, source) in sources.iter().enumerate() {
         let file = format!("{:02} {}.wav", written.len() + 1, safe(&source.person));
         match write_aligned(&source.path, &part.join(&file), source.placement, out_len) {
             Ok(missing) => {
@@ -143,6 +153,7 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
                     ));
                 }
                 written.push(part.join(&file));
+                written_from.push((si, part.join(&file)));
                 reports.push(report_line(source, file));
             }
             Err(e) => problems.push(format!("{}: iz okunamadı ({e})", source.person)),
@@ -153,6 +164,7 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     let mut clips: Vec<Clip> = Vec::new();
     let mut video = Vec::new();
     let layout = Layout::read(dir);
+    let mut owners: Vec<usize> = Vec::new();
     let host_labels = |index: u32| layout.as_ref().and_then(|l| l.label(index));
     let no_labels = |_: u32| None;
     for (i, p) in people.iter().enumerate() {
@@ -165,6 +177,7 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
             labels,
             &mut problems,
         ) {
+            owners.extend(std::iter::repeat_n(i, c.len()));
             clips.extend(c);
             video.push(r);
         }
@@ -182,7 +195,30 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
         .collect();
     let title = host.title.clone().unwrap_or_else(|| "Podcasto".into());
     let length_s = out_len as f64 / f64::from(SAMPLE_RATE);
-    fcpxml::write(&part.join(TIMELINE_FILE), &title, length_s, &audio, &clips)?;
+    let lanes = fcpxml::lanes(&clips);
+    let cams = Cameras {
+        clips: &clips,
+        owners: &owners,
+        lanes: &lanes,
+    };
+    let shots = cams.cut(&sources, &written_from, layout.as_ref());
+    let program = (!lanes.is_empty()).then(|| summary(&shots, &lanes));
+    if !shots.is_empty() {
+        fs::write(part.join(CUT_LIST_FILE), cut_list(&shots, &lanes))?;
+    }
+    let mix = final_dir.join(MIX_FILE);
+    let program_xml = (!shots.is_empty()).then_some(fcpxml::Program {
+        shots: &shots,
+        mix: &mix,
+    });
+    fcpxml::write(
+        &part.join(TIMELINE_FILE),
+        &title,
+        length_s,
+        &audio,
+        &clips,
+        program_xml,
+    )?;
     let report = Report {
         dir: dir.join(PACKAGE_DIR),
         length_s: out_len as f64 / f64::from(SAMPLE_RATE),
@@ -193,6 +229,7 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
         true_peak_target: opts.true_peak,
         video,
         timeline: final_dir.join(TIMELINE_FILE),
+        program,
     };
     fs::write(part.join(REPORT_FILE), serde_json::to_vec_pretty(&report)?)?;
     replace_package(dir)?;
@@ -203,6 +240,8 @@ fn host_sources(dir: &Path, host: &SessionManifest) -> Vec<Source> {
     host.tracks
         .iter()
         .map(|t| Source {
+            owner: 0,
+            track: t.index as usize,
             person: t.label.clone(),
             path: dir.join(&t.file_name),
             placement: Placement::reference(),
@@ -311,6 +350,8 @@ fn guest_sources(
                 path,
                 placement,
                 gaps: gaps.clone(),
+                owner: people.len() - 1,
+                track: i + 1,
             });
         }
     }
@@ -495,4 +536,61 @@ fn replace_package(dir: &Path) -> Result<(), MergeError> {
         fs::remove_dir_all(&old)?;
     }
     Ok(())
+}
+
+/// The take's video lanes and whose Mac each clip came from, for the program cut.
+struct Cameras<'a> {
+    clips: &'a [Clip],
+    owners: &'a [usize],
+    lanes: &'a [String],
+}
+
+impl Cameras<'_> {
+    /// Lane of camera `index` on person `owner`'s Mac.
+    fn lane(&self, owner: usize, index: u32) -> Option<usize> {
+        let clip = self
+            .clips
+            .iter()
+            .zip(self.owners)
+            .find(|(c, o)| **o == owner && c.camera == index)?
+            .0;
+        self.lanes.iter().position(|l| *l == clip.label)
+    }
+
+    /// Speech in each written track decides the shots (see `program`).
+    fn cut(
+        &self,
+        sources: &[Source],
+        written: &[(usize, PathBuf)],
+        layout: Option<&Layout>,
+    ) -> Vec<Shot> {
+        if self.lanes.is_empty() {
+            return Vec::new();
+        }
+        let mut active = Vec::new();
+        let mut close = Vec::new();
+        for (si, path) in written {
+            let s = &sources[*si];
+            let camera = match (s.owner, layout) {
+                (0, Some(l)) => l
+                    .people
+                    .iter()
+                    .find(|p| p.track == s.track)
+                    .and_then(|p| p.camera)
+                    .and_then(|c| self.lane(0, c)),
+                (owner, _) => self.lane(owner, 1),
+            };
+            let Ok(reader) = hound::WavReader::open(path) else {
+                continue;
+            };
+            let samples: Vec<f32> = reader
+                .into_samples::<i32>()
+                .map(|x| x.map_or(0.0, |v| v as f32 / FULL_SCALE))
+                .collect();
+            active.push(activity(&samples, SAMPLE_RATE));
+            close.push(camera);
+        }
+        let wide = layout.and_then(Layout::wide).and_then(|i| self.lane(0, i));
+        cut(&active, WINDOW_S, &close, wide)
+    }
 }

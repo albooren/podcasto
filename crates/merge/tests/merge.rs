@@ -678,3 +678,175 @@ fn second_camera_without_a_layout_is_numbered() {
     let labels: Vec<&str> = report.video.iter().map(|v| v.label.as_str()).collect();
     assert_eq!(labels, ["Sen", "Sen 2"]);
 }
+
+mod program_cut {
+    use merge::program::{Shot, activity, cut};
+
+    const W: f64 = 0.05;
+
+    fn sine(len_s: f64, amp: f32) -> Vec<f32> {
+        (0..(len_s * 48_000.0) as usize)
+            .map(|i| amp * (i as f32 * 2.0 * std::f32::consts::PI * 220.0 / 48_000.0).sin())
+            .collect()
+    }
+
+    /// Activity that is on in the given [from, to) seconds ranges, for `total` seconds.
+    fn on(total: f64, ranges: &[(f64, f64)]) -> Vec<bool> {
+        (0..(total / W).round() as usize)
+            .map(|i| {
+                let t = i as f64 * W;
+                ranges.iter().any(|(a, b)| t >= *a - 1e-9 && t < *b - 1e-9)
+            })
+            .collect()
+    }
+
+    fn cams(shots: &[Shot]) -> Vec<usize> {
+        shots.iter().map(|s| s.camera).collect()
+    }
+
+    #[test]
+    fn speech_detection_ignores_hum_and_short_noises() {
+        let mut x = sine(10.0, 0.001);
+        for (from, to) in [(1.0, 1.5), (4.0, 7.0)] {
+            let (a, b) = ((from * 48_000.0) as usize, (to * 48_000.0) as usize);
+            for (i, v) in x.iter_mut().enumerate().take(b).skip(a) {
+                *v += 0.3 * (i as f32 * 0.05).sin();
+            }
+        }
+        let a = activity(&x, 48_000);
+        let active: Vec<f64> = a
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v)
+            .map(|(i, _)| i as f64 * W)
+            .collect();
+        assert!(!active.is_empty());
+        assert!(active.iter().all(|t| (3.95..7.0).contains(t)), "{active:?}");
+        assert!(active.len() >= 55, "{}", active.len());
+        assert!(
+            activity(&sine(10.0, 0.001), 48_000).iter().all(|v| !v),
+            "steady hum is not speech"
+        );
+    }
+
+    #[test]
+    fn cut_follows_the_speaker_with_the_minimum_shot() {
+        let a = on(12.0, &[(0.0, 5.0)]);
+        let b = on(12.0, &[(5.0, 9.0)]);
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2));
+        assert_eq!(cams(&shots), [0, 1, 2], "{shots:?}");
+        assert!(
+            (shots[1].start_s - 5.0).abs() < 1e-6 && (shots[2].start_s - 11.0).abs() < 1e-6,
+            "{shots:?}"
+        );
+        assert!((shots[2].end_s - 12.0).abs() < 1e-6);
+        // A one-second reply right after a cut waits for the shortest shot.
+        let a = on(12.0, &[(0.0, 3.0), (4.0, 12.0)]);
+        let b = on(12.0, &[(3.0, 4.0)]);
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2));
+        assert!(
+            shots
+                .iter()
+                .all(|s| s.end_s - s.start_s >= 2.5 - 1e-6 || s.end_s >= 12.0 - 1e-6),
+            "{shots:?}"
+        );
+    }
+
+    #[test]
+    fn overlap_longer_than_a_second_goes_wide() {
+        let a = on(10.0, &[(0.0, 6.0)]);
+        let b = on(10.0, &[(3.0, 6.0)]);
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2));
+        assert_eq!(cams(&shots), [0, 2], "{shots:?}");
+        assert!((shots[1].start_s - 4.05).abs() < 0.051, "{shots:?}");
+    }
+
+    #[test]
+    fn silence_goes_wide_after_two_seconds() {
+        let a = on(10.0, &[(0.0, 3.0)]);
+        let shots = cut(&[a, on(10.0, &[])], W, &[Some(0), Some(1)], Some(2));
+        assert_eq!(cams(&shots), [0, 2], "{shots:?}");
+        assert!((shots[1].start_s - 5.0).abs() < 1e-6, "{shots:?}");
+    }
+
+    #[test]
+    fn no_wide_camera_stays_on_the_last_speaker() {
+        let a = on(12.0, &[(0.0, 3.0)]);
+        let b = on(12.0, &[(4.0, 8.0)]);
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], None);
+        assert_eq!(cams(&shots), [0, 1], "{shots:?}");
+    }
+
+    #[test]
+    fn person_without_a_camera_shows_the_wide_shot() {
+        let a = on(10.0, &[(0.0, 10.0)]);
+        let shots = cut(&[a], W, &[None], Some(0));
+        assert_eq!(cams(&shots), [0]);
+        assert!(cut(&[on(10.0, &[(0.0, 10.0)])], W, &[None], None).is_empty());
+    }
+}
+
+#[test]
+fn program_project_and_cut_list_are_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let mut host = manifest("Sen", 12 * 48_000, anchors(T0, 12, 0.0));
+    host.video = true;
+    host.tracks.push(TrackSpec {
+        index: 2,
+        label: "Deniz".into(),
+        file_name: "track-02-deniz.wav".into(),
+    });
+    let speech = |from: f64, to: f64| -> Vec<f32> {
+        (0..12 * 48_000)
+            .map(|i| {
+                let t = i as f64 / 48_000.0;
+                if t >= from && t < to {
+                    0.3 * (i as f32 * 0.05).sin()
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    };
+    session(&root, &host, &speech(0.0, 5.0));
+    write_wav(&root.join("track-02-deniz.wav"), &speech(5.0, 9.0));
+    for cam in 1..=3 {
+        camera_json(&root, cam, T0, 360);
+    }
+    fs::write(
+        root.join("duzen.json"),
+        r#"{"people":[{"track":1,"name":"Sen","camera":1},{"track":2,"name":"Deniz","camera":2}],
+            "cameras":[{"index":1,"role":"close","person":"Sen"},{"index":2,"role":"close","person":"Deniz"},
+                       {"index":3,"role":"wide"}]}"#,
+    )
+    .unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    let program = report.program.expect("program");
+    assert_eq!(program.cuts, 2, "{program:?}");
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert_eq!(xml.matches("<project ").count(), 2, "{xml}");
+    assert!(
+        xml.contains("<project name=\"Program (otomatik)\">"),
+        "{xml}"
+    );
+    let list = fs::read_to_string(root.join("teslim/gecisler.txt")).unwrap();
+    assert_eq!(
+        list.lines().collect::<Vec<_>>(),
+        [
+            "00:00:00.000\tSen · yakın",
+            "00:00:05.000\tDeniz · yakın",
+            "00:00:11.000\tGenel plan"
+        ]
+    );
+    if Path::new("/usr/bin/xmllint").exists() {
+        assert!(
+            std::process::Command::new("/usr/bin/xmllint")
+                .arg("--noout")
+                .arg(root.join("teslim/proje.fcpxml"))
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
