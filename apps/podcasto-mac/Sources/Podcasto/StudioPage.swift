@@ -35,6 +35,8 @@ struct StudioPage: View {
                     VStack(spacing: 14) {
                         if model.videoPreset != .off || model.isRecording {
                             CameraTiles(model: model)
+                        } else {
+                            VideoOffPanel(model: model)
                         }
                         if room.isOpen {
                             GuestSummary(room: room) { nav.page = .invite }
@@ -49,6 +51,27 @@ struct StudioPage: View {
             }
             .padding(16)
         }
+    }
+}
+
+/// Video is off: says so where the camera would be, and turns it on from here.
+private struct VideoOffPanel: View {
+    @ObservedObject var model: StudioModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("Görüntü kaydı kapalı", systemImage: "video.slash")
+                .font(.system(size: 13, weight: .semibold))
+            Text("Kayıt yalnızca ses alıyor. Açarsan kendini burada görürsün ve kayıt görüntüyü de alır; macOS ilk seferde kamera izni ister.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Görüntüyü aç (1080p)") { model.turnOnVideo() }
+                .buttonStyle(.borderedProminent)
+                .disabled(model.isRecording)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panel()
     }
 }
 
@@ -97,10 +120,18 @@ private struct CameraTiles: View {
             } else {
                 VStack(spacing: 6) {
                     Image(systemName: "video.slash")
-                    Text(tile.problem ?? "Kamera açılıyor…")
+                    Text(tile.needsPermission ? "Podcasto'nun kameraya erişim izni yok." : tile.problem ?? "Kamera açılıyor…")
                         .font(.system(size: 11))
                         .multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
+                    if tile.needsPermission {
+                        Button("Kamera iznini aç") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                        .controlSize(.small)
+                    }
                 }
                 .foregroundStyle(Theme.muted)
                 .padding(10)

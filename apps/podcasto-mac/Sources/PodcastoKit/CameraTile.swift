@@ -9,4 +9,6 @@ public struct CameraTile: Identifiable {
     public let session: AVCaptureSession?
     /// "Kamera bulunamadı", or why the camera did not open.
     public let problem: String?
+    /// The camera permission was refused: the page offers System Settings.
+    public var needsPermission = false
 }

@@ -121,6 +121,9 @@ public struct StudioLayout: Codable, Equatable, Sendable {
         if extra {
             out.append("Düzende \(seats.count) kişi var ama girişte \(labels.count) kanal; fazlası yok sayılır.")
         }
+        if preset == .off, !plan.isEmpty {
+            out.append("Kamera seçili ama görüntü kaydı kapalı; kayıt yalnızca ses alır.")
+        }
         let connected = plan.filter(\.connected).count
         if connected > 0, preset != .off {
             let gb = Double(preset.bytesPerHour) * Double(connected) / 1e9
