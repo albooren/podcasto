@@ -8,6 +8,7 @@ struct PodcastoApp: App {
     @StateObject private var model = StudioModel(synthetic: PodcastoApp.syntheticChannels)
     @StateObject private var room = RoomModel()
     @StateObject private var join = JoinModel(sessionsRoot: FileManager.default.homeDirectoryForCurrentUser)
+    @StateObject private var merge = MergeModel()
 
     /// `PODCASTO_SYNTHETIC=2` records a test tone instead of a microphone (demos, testing).
     static var syntheticChannels: Int? {
@@ -16,7 +17,7 @@ struct PodcastoApp: App {
 
     var body: some Scene {
         Window("Podcasto", id: "studio") {
-            StudioView(model: model, room: room)
+            StudioView(model: model, room: room, merge: merge)
                 .frame(minWidth: 820, minHeight: 560)
                 .onAppear {
                     appDelegate.model = model
@@ -45,7 +46,7 @@ struct PodcastoApp: App {
         .windowResizability(.contentSize)
 
         Settings {
-            SettingsView(model: model)
+            SettingsView(model: model, merge: merge)
         }
     }
 }

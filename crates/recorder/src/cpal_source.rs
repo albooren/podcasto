@@ -208,7 +208,15 @@ impl AudioSource for CpalSource {
             .device
             .build_input_stream::<f32, _, _>(
                 config,
-                move |data: &[f32], _: &cpal::InputCallbackInfo| sink.push_interleaved(data),
+                move |data: &[f32], info: &cpal::InputCallbackInfo| {
+                    // How long ago the first frame was captured, measured on the
+                    // CoreAudio clock, taken off the sleep-inclusive clock the room uses.
+                    let capture = info.timestamp().capture.as_nanos() as u64;
+                    sink.push_interleaved_with(data, || {
+                        let ago = crate::clock::absolute_now_ns().saturating_sub(capture);
+                        crate::clock::now_ns().saturating_sub(ago)
+                    });
+                },
                 move |err: cpal::Error| {
                     if err.kind() == ErrorKind::Xrun {
                         stats.note_xrun();

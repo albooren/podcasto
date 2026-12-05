@@ -1,0 +1,98 @@
+import Foundation
+
+/// The studio's merge step: runs the merge off the main thread and words the result.
+@MainActor
+public final class MergeModel: ObservableObject {
+    public enum State: Equatable {
+        case idle
+        case running
+        case done(MergeReport)
+        case failed(String)
+    }
+
+    public static let lufsKey = "mergeLufs"
+    public static let truePeakKey = "mergeTruePeak"
+    /// Loudness targets offered in Settings (podcast platforms, broadcast).
+    public static let lufsChoices: [Double] = [-14, -16, -19, -23]
+
+    @Published public private(set) var state: State = .idle
+    @Published public var lufsTarget: Double {
+        didSet { defaults.set(lufsTarget, forKey: Self.lufsKey) }
+    }
+    @Published public var truePeakTarget: Double {
+        didSet { defaults.set(truePeakTarget, forKey: Self.truePeakKey) }
+    }
+
+    private let api: any MergeAPI
+    private let defaults: UserDefaults
+
+    public init(api: any MergeAPI = FFIMerge(), defaults: UserDefaults = .standard) {
+        self.api = api
+        self.defaults = defaults
+        lufsTarget = defaults.object(forKey: Self.lufsKey) as? Double ?? -16
+        truePeakTarget = defaults.object(forKey: Self.truePeakKey) as? Double ?? -1
+    }
+
+    public var isRunning: Bool { state == .running }
+
+    /// Merges the take in `dir` into `dir/teslim/`.
+    public func run(dir: URL) async {
+        guard !isRunning else { return }
+        state = .running
+        let (api, lufs, peak) = (api, lufsTarget, truePeakTarget)
+        let result = await Task.detached {
+            Result { try api.merge(dir: dir, lufs: lufs, truePeak: peak) }
+        }.value
+        switch result {
+        case .success(let report): state = .done(report)
+        case .failure(let error): state = .failed(error.localizedDescription)
+        }
+    }
+
+    /// Back to the start, for the next take.
+    public func reset() {
+        if !isRunning { state = .idle }
+    }
+
+    public var lines: [String] {
+        guard case .done(let report) = state else { return [] }
+        return report.sources.map(Self.line)
+    }
+
+    public var loudnessText: String? {
+        guard case .done(let report) = state else { return nil }
+        return Self.loudnessText(report.loudness)
+    }
+
+    /// Shown next to Birleştir while some guests' files are still arriving.
+    public func pendingWarning(names: [String]) -> String? {
+        guard !names.isEmpty else { return nil }
+        return "Henüz gelmeyen konuk dosyaları: \(names.joined(separator: ", ")). "
+            + "Şimdi birleştirirsen pakete girmezler; geldiklerinde yeniden birleştirebilirsin."
+    }
+
+    /// "Deniz +41 ms · drift 0,8 ppm · yüksek güven".
+    public nonisolated static func line(_ s: MergeSource) -> String {
+        if s.method == "reference" { return "\(s.person) · zaman çizgisinin referansı" }
+        let ms = Int(s.offsetMs.rounded())
+        let offset = "\(s.person) \(ms >= 0 ? "+" : "")\(ms) ms"
+        if s.method == "wall_clock" {
+            return "\(offset) · \(s.confidence) güven: saat verisi yok, saatlere göre yerleştirildi; elle kontrol edin"
+        }
+        var text = "\(offset) · drift \(decimal(s.driftPpm, 1)) ppm · \(s.confidence) güven"
+        if s.confidence != "yüksek", let u = s.uncertaintyMs {
+            text += " (±\(Int(u.rounded())) ms)"
+        }
+        return text
+    }
+
+    public nonisolated static func loudnessText(_ l: MergeLoudness) -> String {
+        guard let lufs = l.lufsAfter, let peak = l.truePeakAfterDb else { return "Karışım sessiz." }
+        let base = "Karışım: \(decimal(lufs, 1)) LUFS, tepe \(decimal(peak, 1)) dBTP"
+        return l.limitedByPeak ? base + " (tepe sınırı nedeniyle hedefin altında)" : base
+    }
+
+    private nonisolated static func decimal(_ v: Double, _ digits: Int) -> String {
+        String(format: "%.\(digits)f", v).replacingOccurrences(of: ".", with: ",")
+    }
+}

@@ -6,6 +6,7 @@ import SwiftUI
 struct StudioView: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var room: RoomModel
+    @ObservedObject var merge: MergeModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,6 +27,8 @@ struct StudioView: View {
                     }
                     if case .finished(let summary) = model.phase {
                         SummaryCard(model: model, summary: summary)
+                        MergePanel(merge: merge, dir: URL(fileURLWithPath: summary.dir, isDirectory: true),
+                                   pendingNames: room.pendingTransferNames)
                     }
                     HStack(alignment: .top, spacing: 14) {
                         ChannelsPanel(model: model)

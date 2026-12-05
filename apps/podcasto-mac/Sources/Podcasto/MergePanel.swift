@@ -1,0 +1,61 @@
+import PodcastoKit
+import SwiftUI
+
+/// After a take: merge it with the guests' files into the delivery package.
+struct MergePanel: View {
+    @ObservedObject var merge: MergeModel
+    let dir: URL
+    let pendingNames: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Text("Birleştirme").font(.system(size: 14, weight: .semibold))
+                Spacer()
+                if merge.isRunning {
+                    ProgressView().controlSize(.small)
+                    Text("Hizalanıyor…").foregroundStyle(Theme.muted)
+                }
+                Button(isDone ? "Yeniden birleştir" : "Birleştir") {
+                    Task { await merge.run(dir: dir) }
+                }
+                .disabled(merge.isRunning)
+            }
+            Text("Konuk kayıtları host'un zaman çizgisine hizalanır; teslim klasörüne eşit uzunlukta izler, karışım (\(Int(merge.lufsTarget)) LUFS) ve işaretler yazılır. Asıl kayıtlar değişmez.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.muted)
+            if let warning = merge.pendingWarning(names: pendingNames) {
+                Label(warning, systemImage: "hourglass")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.warn)
+            }
+            switch merge.state {
+            case .done(let report):
+                ForEach(merge.lines, id: \.self) { line in
+                    Text(line).font(.system(size: 12, design: .monospaced))
+                }
+                if let loudness = merge.loudnessText {
+                    Text(loudness).font(.system(size: 12)).foregroundStyle(Theme.muted)
+                }
+                ForEach(report.problems, id: \.self) { problem in
+                    Label(problem, systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.warn)
+                }
+                Button("Teslim klasörünü göster") { reveal(URL(fileURLWithPath: report.dir)) }
+            case .failed(let message):
+                Label(message, systemImage: "exclamationmark.octagon.fill").foregroundStyle(Theme.warn)
+            case .idle, .running:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panel()
+        .task(id: dir) { merge.reset() }
+    }
+
+    private var isDone: Bool {
+        if case .done = merge.state { return true }
+        return false
+    }
+}

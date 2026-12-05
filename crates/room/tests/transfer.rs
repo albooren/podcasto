@@ -175,7 +175,10 @@ fn waiting_guest_and_unknown_session_are_refused() {
     g2.upload("nope", guest_dir.clone());
     g2.finish_upload("nope");
     thread::sleep(Duration::from_millis(800));
-    assert!(!host_dir.join("konuklar").exists());
+    // Ece joined during take s1, so her (empty) folder exists; nothing was written.
+    let ece = landed(&host_dir);
+    assert!(ece.to_string_lossy().ends_with(" Ece"), "{ece:?}");
+    assert_eq!(fs::read_dir(&ece).unwrap().count(), 0);
     drop(g);
 }
 
@@ -236,4 +239,22 @@ fn live_audio_keeps_flowing_during_a_bulk_upload() {
         got >= 90,
         "only {got}/100 audio packets arrived during the upload"
     );
+}
+
+#[test]
+fn every_guest_in_the_take_gets_a_folder_even_before_sending() {
+    let h = host(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let host_dir = tmp.path().join("host");
+    let (_g, pid) = admitted(&h, "Ece");
+    h.start_recording("s1", 1, Some(host_dir.clone()));
+    assert_eq!(
+        landed(&host_dir).file_name().unwrap().to_string_lossy(),
+        format!("{pid:02} Ece")
+    );
+    let (_g2, pid2) = admitted(&h, "Mert");
+    let k = host_dir.join("konuklar");
+    wait_until("late guest folder", || {
+        k.join(format!("{pid2:02} Mert")).is_dir()
+    });
 }

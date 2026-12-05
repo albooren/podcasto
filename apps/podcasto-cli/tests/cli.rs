@@ -330,3 +330,43 @@ fn binary_embeds_info_plist_with_microphone_usage() {
     assert!(contains("<string>com.alperenkisi.podcasto.cli</string>"));
     assert!(contains("NSMicrophoneUsageDescription"));
 }
+
+#[test]
+fn merge_writes_the_package() {
+    let tmp = temp_dir();
+    let dir = tmp.path().join("bölüm 2");
+    let out = bin()
+        .args([
+            "record",
+            "--synthetic",
+            "1",
+            "--labels",
+            "Sen",
+            "--duration",
+            "1",
+            "--out",
+        ])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let out = bin()
+        .args(["merge", "--lufs", "-19"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("01 Sen.wav"), "{}", text(&out));
+    assert!(dir.join("teslim").join("karisim.wav").exists());
+    let report: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.join("teslim").join("birlestirme.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report["lufs_target"], -19.0);
+    let out = bin()
+        .arg("merge")
+        .arg(tmp.path().join("yok"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}

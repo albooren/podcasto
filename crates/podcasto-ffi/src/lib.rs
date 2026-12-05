@@ -287,6 +287,36 @@ pub unsafe extern "C" fn podcasto_repair(dir: *const c_char) -> *mut c_char {
     })
 }
 
+#[derive(Deserialize)]
+struct MergeConfig {
+    dir: PathBuf,
+    #[serde(default)]
+    lufs: Option<f64>,
+    #[serde(default)]
+    true_peak: Option<f64>,
+}
+
+/// Aligns the take in `dir` and its guests' files and writes `dir/teslim/`. Config:
+/// `{"dir","lufs"?,"true_peak"?}`. Returns the merge report or `{"error"}`. Blocking
+/// (about 2 s per hour of guest audio): call it off the main thread.
+///
+/// # Safety
+/// `config_json` is null or NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn podcasto_merge(config_json: *const c_char) -> *mut c_char {
+    guarded(|| {
+        // SAFETY: forwarded caller contract.
+        let text = unsafe { arg_str(config_json, "config") }?;
+        let cfg: MergeConfig = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let defaults = merge::Options::default();
+        let opts = merge::Options {
+            lufs: cfg.lufs.unwrap_or(defaults.lufs),
+            true_peak: cfg.true_peak.unwrap_or(defaults.true_peak),
+        };
+        to_value(&merge::merge(&cfg.dir, &opts).map_err(|e| e.to_string())?)
+    })
+}
+
 /// Releases a string returned by this library. Null is ignored.
 ///
 /// # Safety

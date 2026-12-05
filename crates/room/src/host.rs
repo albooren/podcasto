@@ -272,13 +272,18 @@ impl RoomHost {
         }
         p.state = PState::Admitted;
         p.send(ControlMsg::Admitted);
-        if let Some(r) = recording {
-            p.send(self.start_msg(&r));
+        let name = p.name.clone();
+        if let Some(r) = &recording {
+            p.send(self.start_msg(r));
         }
         st.events.push(HostEvent::GuestAdmitted {
             participant_id: pid,
         });
         st.broadcast_participants();
+        drop(st);
+        if let Some(r) = recording {
+            self.shared.uploads.expect(pid, &name, &r.session_id);
+        }
     }
 
     pub fn reject(&self, pid: u32) {
@@ -349,14 +354,20 @@ impl RoomHost {
             session_id: session_id.to_string(),
             host_start_ns,
         };
-        for p in st
+        let mut expected = Vec::new();
+        for (pid, p) in st
             .participants
-            .values()
-            .filter(|p| p.state == PState::Admitted)
+            .iter()
+            .filter(|(_, p)| p.state == PState::Admitted)
         {
             p.send(self.start_msg(&r));
+            expected.push((*pid, p.name.clone()));
         }
         st.recording = Some(r);
+        drop(st);
+        for (pid, name) in expected {
+            self.shared.uploads.expect(pid, &name, session_id);
+        }
     }
 
     pub fn stop_recording(&self) {

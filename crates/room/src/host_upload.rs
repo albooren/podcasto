@@ -123,6 +123,14 @@ impl HostUploads {
         }
     }
 
+    /// Creates the folder for a guest in this take before any file arrives, so a guest
+    /// who never sends anything still shows up (empty) for the merge. Best effort.
+    pub fn expect(&self, pid: u32, name: &str, session_id: &str) {
+        if let Some(dir) = lock(&self.sessions).get(session_id).cloned() {
+            let _ = std::fs::create_dir_all(dir.join("konuklar").join(guest_folder(pid, name)));
+        }
+    }
+
     fn entry(&self, from: Uploader<'_>, session_id: &str) -> Result<Arc<Mutex<Entry>>, Refusal> {
         let (pid, name) = (from.pid, from.name);
         let Some(dir) = lock(&self.sessions).get(session_id).cloned() else {

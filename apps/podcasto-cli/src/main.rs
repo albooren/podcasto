@@ -1,4 +1,5 @@
-//! `podcasto`: list input devices, record every channel to its own WAV, repair after a crash.
+//! `podcasto`: list input devices, record every channel to its own WAV, repair after a
+//! crash, merge a take with its guests' files.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -57,6 +58,17 @@ enum Command {
         /// Session directory
         session_dir: PathBuf,
     },
+    /// Align guest takes (konuklar/) to the host's and write the delivery package (teslim/)
+    Merge {
+        /// The host's session directory
+        session_dir: PathBuf,
+        /// Integrated loudness target of the mixdown, LUFS
+        #[arg(long, default_value_t = -16.0, allow_negative_numbers = true)]
+        lufs: f64,
+        /// True-peak ceiling of the mixdown, dBTP
+        #[arg(long, default_value_t = -1.0, allow_negative_numbers = true)]
+        true_peak: f64,
+    },
 }
 
 fn main() -> ExitCode {
@@ -88,6 +100,11 @@ fn run(cli: Cli) -> Result<ExitCode> {
             allow_silence,
         }),
         Command::Repair { session_dir } => repair(&session_dir),
+        Command::Merge {
+            session_dir,
+            lufs,
+            true_peak,
+        } => merge_take(&session_dir, merge::Options { lufs, true_peak }),
     }
 }
 
@@ -281,6 +298,38 @@ fn repair(dir: &Path) -> Result<ExitCode> {
     } else {
         ExitCode::SUCCESS
     })
+}
+
+fn merge_take(dir: &Path, opts: merge::Options) -> Result<ExitCode> {
+    let report = merge::merge(dir, &opts)?;
+    for s in &report.sources {
+        let uncertainty = s
+            .uncertainty_ms
+            .map_or_else(|| "unknown".to_string(), |u| format!("±{u:.1} ms"));
+        println!(
+            "{}: {}  offset {:+.1} ms, drift {:+.1} ppm, {:?} ({uncertainty})",
+            s.file, s.person, s.offset_ms, s.drift_ppm, s.confidence
+        );
+    }
+    for p in &report.problems {
+        eprintln!("left out: {p}");
+    }
+    let l = &report.loudness;
+    match l.lufs_after {
+        Some(lufs) => println!(
+            "karisim.wav: {lufs:.1} LUFS, {:.1} dBTP (gain {:+.1} dB{})",
+            l.true_peak_after_db.unwrap_or(f64::NEG_INFINITY),
+            l.gain_db,
+            if l.limited_by_peak {
+                ", limited by true peak"
+            } else {
+                ""
+            }
+        ),
+        None => println!("karisim.wav: silent"),
+    }
+    println!("package: {}", report.dir.display());
+    Ok(ExitCode::SUCCESS)
 }
 
 #[cfg(test)]

@@ -484,6 +484,7 @@ impl Pump {
                     host_start_ns,
                     clock_offset_ns: None,
                     clock_rtt_ns: None,
+                    clock_log: Vec::new(),
                 }),
                 silence_timeout: if self.cfg.allow_silence {
                     None

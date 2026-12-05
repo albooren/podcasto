@@ -10,7 +10,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::RecorderError;
-use crate::manifest::{MANIFEST_FILE, Marker, RemoteInfo, SessionManifest, SessionState};
+use crate::manifest::{
+    ClockSample, MANIFEST_FILE, MAX_ANCHORS, MAX_CLOCK_SAMPLES, Marker, RemoteInfo,
+    SessionManifest, SessionState, push_bounded,
+};
 use crate::sink::{CaptureReceiver, SinkStats, capture_channel};
 use crate::source::AudioSource;
 use crate::tracks::{BIT_DEPTH, MAX_WAV_FRAMES, SAMPLE_RATE, TrackSet, TrackSpec, track_file_name};
@@ -84,12 +87,19 @@ pub struct RecorderStatus {
     pub failure: Option<String>,
 }
 
+/// The room's clock estimate: the latest value and the changes not yet in the manifest.
+#[derive(Default)]
+struct RemoteClock {
+    latest: Option<(i64, u64)>,
+    pending: Vec<ClockSample>,
+}
+
 /// A running recording.
 pub struct Recorder {
     channels: u16,
     dir: PathBuf,
     markers: Arc<Mutex<Vec<Marker>>>,
-    remote_clock: Arc<Mutex<Option<(i64, u64)>>>,
+    remote_clock: Arc<Mutex<RemoteClock>>,
     source: Box<dyn AudioSource>,
     stop: Arc<AtomicBool>,
     stats: Arc<SinkStats>,
@@ -208,6 +218,7 @@ impl Recorder {
             xruns: 0,
             markers: Vec::new(),
             remote: cfg.remote.clone(),
+            timing: Vec::new(),
             state: SessionState::Recording,
             stop_reason: None,
         };
@@ -217,7 +228,7 @@ impl Recorder {
         let (sink, receiver, stats) = capture_channel(usize::from(channels), ring_frames);
         let stop = Arc::new(AtomicBool::new(false));
         let markers = Arc::new(Mutex::new(Vec::new()));
-        let remote_clock = Arc::new(Mutex::new(None));
+        let remote_clock = Arc::new(Mutex::new(RemoteClock::default()));
         let writer = {
             let job = WriterJob {
                 dir: cfg.out_dir.clone(),
@@ -235,6 +246,7 @@ impl Recorder {
                 stop: Arc::clone(&stop),
                 markers: Arc::clone(&markers),
                 remote_clock: Arc::clone(&remote_clock),
+                anchor_stride: u64::from(SAMPLE_RATE),
             };
             thread::Builder::new()
                 .name("podcasto-writer".to_string())
@@ -299,9 +311,18 @@ impl Recorder {
         (markers.len() - 1, marker)
     }
 
-    /// Latest host clock offset and its round trip; saved at the next checkpoint.
+    /// Latest host clock offset and its round trip; saved at the next checkpoint. Each
+    /// change is also logged with this Mac's time, for the merge's drift estimate.
     pub fn set_remote_clock(&self, offset_ns: i64, rtt_ns: u64) {
-        *self.remote_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some((offset_ns, rtt_ns));
+        let mut clock = self.remote_clock.lock().unwrap_or_else(|e| e.into_inner());
+        if clock.latest != Some((offset_ns, rtt_ns)) {
+            clock.latest = Some((offset_ns, rtt_ns));
+            clock.pending.push(ClockSample {
+                at_ns: crate::clock::now_ns(),
+                offset_ns,
+                rtt_ns,
+            });
+        }
     }
 
     /// Renames the marker at `index` (in the order they were added).
@@ -365,10 +386,29 @@ struct WriterJob {
     stats: Arc<SinkStats>,
     stop: Arc<AtomicBool>,
     markers: Arc<Mutex<Vec<Marker>>>,
-    remote_clock: Arc<Mutex<Option<(i64, u64)>>>,
+    remote_clock: Arc<Mutex<RemoteClock>>,
+    /// Least frames between two kept anchors; doubles each time the log is thinned.
+    anchor_stride: u64,
 }
 
 impl WriterJob {
+    fn take_anchors(&mut self) {
+        while let Ok(anchor) = self.receiver.anchors.pop() {
+            if self
+                .manifest
+                .timing
+                .last()
+                .is_some_and(|last| anchor.frame < last.frame + self.anchor_stride)
+            {
+                continue;
+            }
+            if self.manifest.timing.len() >= MAX_ANCHORS {
+                self.anchor_stride *= 2;
+            }
+            push_bounded(&mut self.manifest.timing, anchor, MAX_ANCHORS);
+        }
+    }
+
     fn room(&self) -> u64 {
         self.max_frames.saturating_sub(self.tracks.frames_written())
     }
@@ -438,10 +478,19 @@ impl WriterJob {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
-        let clock = *self.remote_clock.lock().unwrap_or_else(|e| e.into_inner());
-        if let (Some(remote), Some((offset, rtt))) = (self.manifest.remote.as_mut(), clock) {
-            remote.clock_offset_ns = Some(offset);
-            remote.clock_rtt_ns = Some(rtt);
+        self.take_anchors();
+        let (latest, pending) = {
+            let mut clock = self.remote_clock.lock().unwrap_or_else(|e| e.into_inner());
+            (clock.latest, std::mem::take(&mut clock.pending))
+        };
+        if let Some(remote) = self.manifest.remote.as_mut() {
+            if let Some((offset, rtt)) = latest {
+                remote.clock_offset_ns = Some(offset);
+                remote.clock_rtt_ns = Some(rtt);
+            }
+            for sample in pending {
+                push_bounded(&mut remote.clock_log, sample, MAX_CLOCK_SAMPLES);
+            }
         }
     }
 

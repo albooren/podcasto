@@ -31,6 +31,39 @@ pub struct Marker {
     pub label: String,
 }
 
+/// Most timing anchors kept in `session.json` (see [`push_bounded`]).
+pub const MAX_ANCHORS: usize = 600;
+/// Most clock samples kept in `session.json`.
+pub const MAX_CLOCK_SAMPLES: usize = 300;
+
+/// A track frame and the monotonic host time (`clock::now_ns`) it was captured at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimingAnchor {
+    pub frame: u64,
+    pub host_ns: u64,
+}
+
+/// One clock-offset estimate against the host, taken at `at_ns` on this Mac's clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClockSample {
+    pub at_ns: u64,
+    pub offset_ns: i64,
+    pub rtt_ns: u64,
+}
+
+/// Appends `item`; a full log first drops every other entry (oldest kept), so a long
+/// take keeps an even spread at half the density instead of growing without bound.
+pub fn push_bounded<T>(log: &mut Vec<T>, item: T, cap: usize) {
+    if log.len() >= cap.max(2) {
+        let mut i = 0;
+        log.retain(|_| {
+            i += 1;
+            i % 2 == 1
+        });
+    }
+    log.push(item);
+}
+
 /// Set when this recording was made as a guest in a host's room: what the merge needs
 /// to put it on the host's timeline.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +75,9 @@ pub struct RemoteInfo {
     /// `host clock = this Mac's clock + offset`, from the lowest-RTT ping so far.
     pub clock_offset_ns: Option<i64>,
     pub clock_rtt_ns: Option<u64>,
+    /// Every estimate as it changed during the take, for the drift between the Macs.
+    #[serde(default)]
+    pub clock_log: Vec<ClockSample>,
 }
 
 /// Everything later stages (sync, merge) need to know about a local recording.
@@ -71,6 +107,9 @@ pub struct SessionManifest {
     pub markers: Vec<Marker>,
     #[serde(default)]
     pub remote: Option<RemoteInfo>,
+    /// Capture-time anchors, about one a second (bounded, see [`MAX_ANCHORS`]).
+    #[serde(default)]
+    pub timing: Vec<TimingAnchor>,
     pub state: SessionState,
     pub stop_reason: Option<String>,
 }
@@ -120,6 +159,7 @@ pub(crate) mod tests_support {
             xruns: 0,
             markers: Vec::new(),
             remote: None,
+            timing: Vec::new(),
             state: SessionState::Recording,
             stop_reason: None,
         }
@@ -131,6 +171,29 @@ mod tests {
     use super::tests_support::sample;
     use super::*;
     use crate::tracks::tests::temp_dir;
+
+    #[test]
+    fn push_bounded_halves_when_full() {
+        let mut log = Vec::new();
+        for i in 0..10 {
+            push_bounded(&mut log, i, 4);
+        }
+        assert!(log.len() <= 4, "{log:?}");
+        assert_eq!((log[0], *log.last().unwrap()), (0, 9));
+    }
+
+    #[test]
+    fn manifest_without_timing_fields_still_loads() {
+        let mut v = serde_json::to_value(sample()).unwrap();
+        v.as_object_mut().unwrap().remove("timing");
+        let m: SessionManifest = serde_json::from_value(v).unwrap();
+        assert!(m.timing.is_empty());
+        let remote: RemoteInfo = serde_json::from_str(
+            r#"{"room_id":"r","participant_id":1,"host_start_ns":5,"clock_offset_ns":null,"clock_rtt_ns":null}"#,
+        )
+        .unwrap();
+        assert!(remote.clock_log.is_empty());
+    }
 
     #[test]
     fn round_trips_through_disk() {

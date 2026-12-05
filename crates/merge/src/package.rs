@@ -1,0 +1,427 @@
+//! Reads the host's session and its guests, writes `teslim/`.
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use recorder::manifest::{SessionManifest, SessionState};
+use recorder::tracks::{BIT_DEPTH, SAMPLE_RATE};
+use serde::Serialize;
+
+use crate::align::{Confidence, Method, Placement, place};
+use crate::loudness::{Gain, Meter};
+use crate::resample::render_into;
+use recorder::manifest::MANIFEST_FILE;
+
+const GUESTS_DIR: &str = "konuklar";
+const PACKAGE_DIR: &str = "teslim";
+const PACKAGE_PART: &str = "teslim.part";
+const PACKAGE_OLD: &str = "teslim.eski";
+const MIX_FILE: &str = "karisim.wav";
+const LABELS_FILE: &str = "isaretler.txt";
+const REPORT_FILE: &str = "birlestirme.json";
+const BLOCK: usize = 48_000;
+const FULL_SCALE: f32 = 8_388_608.0;
+
+#[derive(Debug, thiserror::Error)]
+pub enum MergeError {
+    #[error("Bu klasörde bir Podcasto oturumu yok: {0}")]
+    NotASession(String),
+    #[error("Oturum hâlâ kayıtta ya da düzgün kapanmamış. Önce durdurun ya da onarın.")]
+    StillRecording,
+    #[error("Dosya hatası: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("WAV hatası: {0}")]
+    Wav(#[from] hound::Error),
+    #[error("Rapor yazılamadı: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Integrated loudness target of `karisim.wav`.
+    pub lufs: f64,
+    /// True-peak ceiling of `karisim.wav`, dBTP.
+    pub true_peak: f64,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options {
+            lufs: -16.0,
+            true_peak: -1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SourceReport {
+    /// File name in the package.
+    pub file: String,
+    pub person: String,
+    pub offset_ms: f64,
+    pub drift_ppm: f64,
+    pub confidence: Confidence,
+    pub method: Method,
+    pub uncertainty_ms: Option<f64>,
+    /// Silence the recorder filled in, `[start, length]` in seconds of package time.
+    pub gaps_s: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Report {
+    pub dir: PathBuf,
+    pub length_s: f64,
+    pub sources: Vec<SourceReport>,
+    /// Guests or files left out, in Turkish, for the host to read.
+    pub problems: Vec<String>,
+    pub loudness: Gain,
+    pub lufs_target: f64,
+    pub true_peak_target: f64,
+}
+
+struct Source {
+    person: String,
+    path: PathBuf,
+    placement: Placement,
+    gaps: Vec<[f64; 2]>,
+}
+
+/// Merges the take in `dir` (the host's session folder) into `dir/teslim/`.
+pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
+    let host = SessionManifest::read(dir)
+        .map_err(|_| MergeError::NotASession(dir.display().to_string()))?;
+    if host.state == SessionState::Recording {
+        return Err(MergeError::StillRecording);
+    }
+    let out_len = host.frames_written as usize;
+    let mut problems = Vec::new();
+    let mut sources = host_sources(dir, &host);
+    sources.extend(guest_sources(dir, &host, &mut problems));
+
+    let part = dir.join(PACKAGE_PART);
+    if part.exists() {
+        fs::remove_dir_all(&part)?;
+    }
+    fs::create_dir_all(&part)?;
+    let mut reports = Vec::new();
+    let mut written = Vec::new();
+    for source in &sources {
+        let file = format!("{:02} {}.wav", written.len() + 1, safe(&source.person));
+        match write_aligned(&source.path, &part.join(&file), source.placement, out_len) {
+            Ok(missing) => {
+                if missing > 0 {
+                    problems.push(format!(
+                        "{}: dosyanın son {:.1} sn'si okunamadı (dosya eksik ya da bozuk), sessizlikle dolduruldu.",
+                        source.person,
+                        frames_s(missing as f64)
+                    ));
+                }
+                written.push(part.join(&file));
+                reports.push(report_line(source, file));
+            }
+            Err(e) => problems.push(format!("{}: iz okunamadı ({e})", source.person)),
+        }
+    }
+    let loudness = write_mix(&written, &part.join(MIX_FILE), out_len, opts)?;
+    write_labels(&host, &part.join(LABELS_FILE))?;
+    let report = Report {
+        dir: dir.join(PACKAGE_DIR),
+        length_s: out_len as f64 / f64::from(SAMPLE_RATE),
+        sources: reports,
+        problems,
+        loudness,
+        lufs_target: opts.lufs,
+        true_peak_target: opts.true_peak,
+    };
+    fs::write(part.join(REPORT_FILE), serde_json::to_vec_pretty(&report)?)?;
+    replace_package(dir)?;
+    Ok(report)
+}
+
+fn host_sources(dir: &Path, host: &SessionManifest) -> Vec<Source> {
+    host.tracks
+        .iter()
+        .map(|t| Source {
+            person: t.label.clone(),
+            path: dir.join(&t.file_name),
+            placement: Placement::reference(),
+            gaps: host
+                .gaps
+                .iter()
+                .map(|g| [frames_s(g.at_frame as f64), frames_s(g.frames as f64)])
+                .collect(),
+        })
+        .collect()
+}
+
+/// `"01 Deniz"` → `"Deniz"`.
+fn guest_name(folder: &str) -> String {
+    match folder.split_once(' ') {
+        Some((n, rest)) if n.chars().all(|c| c.is_ascii_digit()) && !rest.is_empty() => {
+            rest.to_string()
+        }
+        _ => folder.to_string(),
+    }
+}
+
+fn guest_sources(dir: &Path, host: &SessionManifest, problems: &mut Vec<String>) -> Vec<Source> {
+    let Ok(entries) = fs::read_dir(dir.join(GUESTS_DIR)) else {
+        return Vec::new();
+    };
+    let mut folders: Vec<PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_dir())
+        .collect();
+    folders.sort();
+    let mut out = Vec::new();
+    for folder in folders {
+        let name = guest_name(&folder.file_name().unwrap_or_default().to_string_lossy());
+        let Ok(m) = SessionManifest::read(&folder) else {
+            problems.push(format!(
+                "{name}: dosyalar henüz gelmedi, birleştirmeye girmedi."
+            ));
+            continue;
+        };
+        if m.state == SessionState::Recording {
+            problems.push(format!(
+                "{name}: kayıt düzgün kapanmamış (konuğun Mac'inde onarılmalı), birleştirmeye girmedi."
+            ));
+            continue;
+        }
+        if m.sample_rate != SAMPLE_RATE {
+            problems.push(format!(
+                "{name}: örnekleme hızı {} Hz, desteklenmiyor.",
+                m.sample_rate
+            ));
+            continue;
+        }
+        let placement = place(host, &m);
+        let guest_frames = m.frames_written as f64 * placement.ratio;
+        if !placement.is_plausible()
+            || placement.offset_frames + guest_frames < 0.0
+            || placement.offset_frames > host.frames_written as f64
+        {
+            problems.push(format!(
+                "{name}: zaman bilgisi kaydın dışına düşüyor (Mac'lerden birinin saati yanlış olabilir), birleştirmeye girmedi."
+            ));
+            continue;
+        }
+        let gaps: Vec<[f64; 2]> = m
+            .gaps
+            .iter()
+            .map(|g| {
+                let at = placement.offset_frames + placement.ratio * g.at_frame as f64;
+                [frames_s(at), frames_s(placement.ratio * g.frames as f64)]
+            })
+            .collect();
+        let several = m.tracks.len() > 1;
+        for (i, t) in m.tracks.iter().enumerate() {
+            let person = if several && i > 0 {
+                format!("{name} {}", i + 1)
+            } else {
+                name.clone()
+            };
+            if !is_track_name(&t.file_name) {
+                problems.push(format!(
+                    "{person}: geçersiz dosya adı ({}), birleştirmeye girmedi.",
+                    t.file_name
+                ));
+                continue;
+            }
+            let path = folder.join(&t.file_name);
+            if !path.exists() {
+                problems.push(format!("{person}: {} gelmedi.", t.file_name));
+                continue;
+            }
+            out.push(Source {
+                person,
+                path,
+                placement,
+                gaps: gaps.clone(),
+            });
+        }
+    }
+    out
+}
+
+/// A recorder track name inside the guest's folder: `track-….wav`, no path parts.
+fn is_track_name(name: &str) -> bool {
+    name.starts_with("track-")
+        && name.ends_with(".wav")
+        && name != MANIFEST_FILE
+        && !name.contains(['/', '\\', ':'])
+        && !name.contains("..")
+}
+
+fn frames_s(frames: f64) -> f64 {
+    frames / f64::from(SAMPLE_RATE)
+}
+
+fn safe(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') || c.is_control() {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.').to_string();
+    if trimmed.is_empty() {
+        "Kişi".to_string()
+    } else {
+        trimmed
+    }
+}
+
+fn report_line(source: &Source, file: String) -> SourceReport {
+    let p = source.placement;
+    SourceReport {
+        file,
+        person: source.person.clone(),
+        offset_ms: p.offset_ms(),
+        drift_ppm: p.drift_ppm(),
+        confidence: p.confidence,
+        method: p.method,
+        uncertainty_ms: p.uncertainty_ms,
+        gaps_s: source.gaps.clone(),
+    }
+}
+
+fn spec() -> hound::WavSpec {
+    hound::WavSpec {
+        channels: 1,
+        sample_rate: SAMPLE_RATE,
+        bits_per_sample: BIT_DEPTH,
+        sample_format: hound::SampleFormat::Int,
+    }
+}
+
+fn to_i24(s: f32) -> i32 {
+    (s * FULL_SCALE)
+        .round()
+        .clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i32
+}
+
+/// Writes the aligned track; returns how many of the source's frames could not be read.
+fn write_aligned(src: &Path, dst: &Path, p: Placement, out_len: usize) -> Result<u64, MergeError> {
+    let reader = hound::WavReader::open(src)?;
+    let s = reader.spec();
+    if s.channels != 1
+        || s.sample_rate != SAMPLE_RATE
+        || s.bits_per_sample != BIT_DEPTH
+        || s.sample_format != hound::SampleFormat::Int
+    {
+        return Err(MergeError::Wav(hound::Error::Unsupported));
+    }
+    let expected = u64::from(reader.len());
+    let mut read = 0u64;
+    let input = reader
+        .into_samples::<i32>()
+        .map_while(Result::ok)
+        .inspect(|_| read += 1)
+        .map(|s| s as f32 / FULL_SCALE);
+    let mut writer = hound::WavWriter::create(dst, spec())?;
+    let mut failed = None;
+    render_into(input, p.offset_frames, p.ratio, out_len, |s| {
+        if failed.is_none()
+            && let Err(e) = writer.write_sample(to_i24(s))
+        {
+            failed = Some(e);
+        }
+    });
+    if let Some(e) = failed {
+        return Err(e.into());
+    }
+    writer.finalize()?;
+    // Input after the take's end is never pulled; only a short read counts.
+    let needed = ((out_len as f64 - p.offset_frames) / p.ratio)
+        .ceil()
+        .max(0.0) as u64;
+    Ok(expected.min(needed).saturating_sub(read))
+}
+
+/// Sums the aligned tracks block by block (they are equal length).
+fn mix_blocks(
+    files: &[PathBuf],
+    out_len: usize,
+    mut each: impl FnMut(&[f32]) -> Result<(), MergeError>,
+) -> Result<(), MergeError> {
+    let mut readers = files
+        .iter()
+        .map(|f| Ok(hound::WavReader::open(f)?.into_samples::<i32>()))
+        .collect::<Result<Vec<_>, MergeError>>()?;
+    let mut block = vec![0.0f32; BLOCK];
+    let mut done = 0;
+    while done < out_len {
+        let n = BLOCK.min(out_len - done);
+        block[..n].fill(0.0);
+        for r in &mut readers {
+            for slot in block[..n].iter_mut() {
+                *slot += r.next().transpose()?.unwrap_or(0) as f32 / FULL_SCALE;
+            }
+        }
+        each(&block[..n])?;
+        done += n;
+    }
+    Ok(())
+}
+
+fn write_mix(
+    files: &[PathBuf],
+    dst: &Path,
+    out_len: usize,
+    opts: &Options,
+) -> Result<Gain, MergeError> {
+    let mut meter = Meter::default();
+    mix_blocks(files, out_len, |b| {
+        meter.add(b);
+        Ok(())
+    })?;
+    let gain = meter.gain(opts.lufs, opts.true_peak);
+    let factor = 10f32.powf(gain.gain_db as f32 / 20.0);
+    let mut writer = hound::WavWriter::create(dst, spec())?;
+    mix_blocks(files, out_len, |b| {
+        for s in b {
+            writer.write_sample(to_i24(s * factor))?;
+        }
+        Ok(())
+    })?;
+    writer.finalize()?;
+    Ok(gain)
+}
+
+/// Audacity label track: `start<TAB>end<TAB>label`, seconds.
+fn write_labels(host: &SessionManifest, dst: &Path) -> Result<(), MergeError> {
+    let mut f = fs::File::create(dst)?;
+    for m in &host.markers {
+        let t = frames_s(m.at_frame as f64);
+        let label = m.label.replace(['\t', '\n', '\r'], " ");
+        writeln!(f, "{t:.6}\t{t:.6}\t{label}")?;
+    }
+    Ok(())
+}
+
+/// `teslim.part` becomes `teslim`; an earlier package is removed only after that.
+fn replace_package(dir: &Path) -> Result<(), MergeError> {
+    let (part, done, old) = (
+        dir.join(PACKAGE_PART),
+        dir.join(PACKAGE_DIR),
+        dir.join(PACKAGE_OLD),
+    );
+    if old.exists() {
+        fs::remove_dir_all(&old)?;
+    }
+    if done.exists() {
+        fs::rename(&done, &old)?;
+    }
+    fs::rename(&part, &done)?;
+    if old.exists() {
+        fs::remove_dir_all(&old)?;
+    }
+    Ok(())
+}
