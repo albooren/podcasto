@@ -58,6 +58,8 @@ Bu depo şu an projenin ilk parçasını içeriyor: **yerel kayıt çekirdeği**
 
 ### İmzalı sürüm (önerilen)
 
+**[Sürümler sayfasından indirin](https://github.com/albooren/podcasto/releases)**: her sürümde DMG ve SHA-256 özeti var.
+
 `Podcasto-<sürüm>.dmg` tek bir universal dosya içerir: Apple silicon ve Intel Mac'lerin ikisinde de çalışır. Dosya Developer ID ile imzalı ve Apple tarafından onaylanmış (notarized); Gatekeeper uyarısı vermeden açılır.
 
 1. DMG'yi açın.
