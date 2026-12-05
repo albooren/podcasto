@@ -302,7 +302,7 @@ public final class StudioModel: ObservableObject {
             switch await video.start(dir: dir, preset: preset, cameraID: camera, index: 1) {
             case .recording(let s):
                 videoBytesPerSecond = Double(s.bitrate) / 8
-                videoText = "Görüntü kaydediliyor · \(preset.title) · \(s.camera)"
+                videoText = "Görüntü kaydediliyor · \(s.sizeTitle(preset: preset)) · \(s.camera)"
             case .failed(let reason):
                 videoText = "Görüntü kaydı yok: \(reason)"
             }

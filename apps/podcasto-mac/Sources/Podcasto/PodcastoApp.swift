@@ -123,7 +123,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if join?.hasPendingTransfer == true || room?.hasPendingTransfers == true {
             let alert = NSAlert()
             alert.messageText = "Aktarım sürüyor"
-            alert.informativeText = "Konuk kayıtları henüz tamamen gönderilmedi. Çıkarsanız aktarım yarım kalır; dosyalar konuğun Mac'inde durur."
+            alert.informativeText = join?.hasPendingTransfer == true
+                ? join?.leaveWarning ?? ""
+                : "Konuk kayıtları henüz tamamen gönderilmedi. Çıkarsanız aktarım yarım kalır; dosyalar konuğun Mac'inde durur."
             alert.addButton(withTitle: "Vazgeç")
             alert.addButton(withTitle: "Yine de çık")
             alert.alertStyle = .warning

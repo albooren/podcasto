@@ -172,4 +172,29 @@ final class SegmentWriterTests: XCTestCase {
         let m = await w.finish()
         XCTAssertEqual(m.state, "finished")
     }
+
+    func testOrphanedPartsOfThisCameraAreRemoved() throws {
+        for name in [".video-01-003.mov.part.mov", ".video-02-000.mov.part.mov"] {
+            try Data([1]).write(to: dir.appendingPathComponent(name))
+        }
+        _ = writer()
+        XCTAssertEqual(try files(), [".video-02-000.mov.part.mov", "video.json"])
+    }
+
+    func testLastFrameTimeIsTakenWhenTheFrameArrives() async {
+        final class Shift: @unchecked Sendable {
+            private let lock = NSLock()
+            private var ns: UInt64 = 0
+            var value: UInt64 { lock.withLock { ns } }
+            func set(_ v: UInt64) { lock.withLock { ns = v } }
+        }
+        let shift = Shift()
+        // A clock that jumps (the Mac slept) between the last frame and the close.
+        let w = SegmentWriter(dir: dir, settings: settings, segmentSeconds: 10, realTime: false,
+                              toContinuousNs: { UInt64(($0.seconds * 1e9).rounded()) + shift.value })
+        for i in 0..<10 { w.append(syntheticFrame(i)) }
+        shift.set(3_600_000_000_000)
+        let m = await w.finish()
+        XCTAssertEqual(m.segments.first?.lastFrameNs, 1_000_300_000_000)
+    }
 }
