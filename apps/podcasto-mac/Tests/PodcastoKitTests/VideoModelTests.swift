@@ -139,6 +139,14 @@ final class GuestVideoTests: XCTestCase {
         XCTAssertEqual(factory.guest.calls.last, "video false")
     }
 
+    func testTickedVideoBoxHoldsTheCamera() async {
+        XCTAssertFalse(model.holdsCamera)
+        await model.setVideoConsent(true)
+        XCTAssertTrue(model.holdsCamera)
+        await model.setVideoConsent(false)
+        XCTAssertFalse(model.holdsCamera)
+    }
+
     func testCameraThatCannotOpenLeavesConsentOff() async {
         video.previewError = VideoCaptureError.denied
         await model.setVideoConsent(true)

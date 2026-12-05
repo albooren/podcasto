@@ -26,7 +26,10 @@ public final class StudioModel: ObservableObject {
     @Published public var selectedDevice: String? {
         didSet { resizeLabels() }
     }
-    @Published public var labels: [String] = []
+    @Published public var labels: [String] = [] {
+        // The layout's cameras and their names follow the channels' names.
+        didSet { if labels != oldValue { schedulePreview() } }
+    }
     /// Which input channels are recorded, one per channel (remembered per input device).
     @Published public var recordChannels: [Bool] = [] {
         didSet { saveRecordChannels() }
@@ -70,6 +73,7 @@ public final class StudioModel: ObservableObject {
     @Published private var previewProblems: [String: String] = [:]
     @Published private var previewOpen = false
     private var previewPreset: VideoPreset = .off
+    private var previewCameraID: String?
     private var singlePreviewOpen = false
     /// The take's cameras are recording or not yet closed; the preview waits for them.
     private var takeOwnsCameras = false
@@ -220,6 +224,7 @@ public final class StudioModel: ObservableObject {
 
     public func refreshDevices() {
         refreshCameras()
+        defer { schedulePreview() }
         guard synthetic == nil else { return resizeLabels() }
         do {
             devices = try engine.devices()
@@ -390,6 +395,7 @@ public final class StudioModel: ObservableObject {
     public func setPreviewShown(_ shown: Bool) {
         guard shown != previewShown else { return }
         previewShown = shown
+        if shown { refreshCameras() }
         schedulePreview()
     }
 
@@ -406,11 +412,11 @@ public final class StudioModel: ObservableObject {
         // During a take the cameras belong to it; leaving the page never stops them.
         guard phase != .recording, !takeOwnsCameras else { return }
         let wanted = previewShown && !studioPreviewHidden && videoPreset != .off
-        if wanted { refreshCameras() }
         let usesLayout = layout.usesCameras(labels: labels)
         let plan = wanted && usesLayout ? plannedCameras : []
-        if previewPreset != videoPreset { closePreviewCameras() }
+        if previewPreset != videoPreset || previewCameraID != cameraID { closePreviewCameras() }
         previewPreset = videoPreset
+        previewCameraID = cameraID
         for (id, cam) in previewers where !plan.contains(where: { $0.connected && $0.cameraID == id }) {
             cam.closePreview()
             previewers[id] = nil
@@ -423,6 +429,8 @@ public final class StudioModel: ObservableObject {
         if wanted, !usesLayout, !singlePreviewOpen {
             do {
                 try await video.openPreview(cameraID: cameraID, preset: videoPreset)
+                // A take started meanwhile: it opens the camera its own way; this one goes.
+                guard previewStillWanted else { return video.closePreview() }
                 singlePreviewOpen = true
             } catch {
                 problems["single"] = error.localizedDescription
@@ -432,6 +440,7 @@ public final class StudioModel: ObservableObject {
             let recorder = makeCamera()
             do {
                 try await recorder.openPreview(cameraID: cam.cameraID, preset: videoPreset)
+                guard previewStillWanted else { return recorder.closePreview() }
                 previewers[cam.cameraID] = recorder
             } catch {
                 problems[cam.cameraID] = error.localizedDescription
@@ -441,6 +450,9 @@ public final class StudioModel: ObservableObject {
         previewProblems = problems
         previewOpen = wanted
     }
+
+    /// False when a take started while a preview camera was opening.
+    private var previewStillWanted: Bool { phase != .recording && !takeOwnsCameras }
 
     private func closePreviewCameras() {
         for cam in previewers.values { cam.closePreview() }

@@ -124,6 +124,69 @@ final class StudioPreviewTests: XCTestCase {
         XCTAssertEqual(model.cameraTiles.map(\.problem), [VideoCaptureError.denied.localizedDescription])
     }
 
+    func testChangingTheCameraReopensThePreview() async {
+        model.videoPreset = .hd1080
+        model.cameraID = "a"
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        model.cameraID = "b"
+        await model.settleVideo()
+        XCTAssertEqual(primary.calls, ["preview 1080p", "close", "preview 1080p"])
+        XCTAssertEqual(model.cameraTiles.map(\.title), ["Kamera B"])
+    }
+
+    func testFewerChannelsCloseTheCameraTheTakeWillNotRecord() async {
+        model.videoPreset = .hd1080
+        model.layout = twoCameraLayout()
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        model.labels = ["Sen"]
+        await model.settleVideo()
+        XCTAssertEqual(made[1].calls.last, "close")
+        XCTAssertEqual(model.cameraTiles.map(\.title), ["Sen · Kamera A"])
+    }
+
+    func testRenamedSeatRenamesItsTile() async {
+        model.videoPreset = .hd1080
+        model.layout = twoCameraLayout()
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        model.labels = ["Ayşe", "Deniz"]
+        await model.settleVideo()
+        XCTAssertEqual(model.cameraTiles.map(\.title), ["Ayşe · Kamera A", "Deniz · Kamera B"])
+        XCTAssertEqual(made.count, 2, "renaming does not reopen the cameras")
+    }
+
+    func testTakeStartedWhileThePreviewOpensGetsThePreviewBackAfter() async {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        primary.previewHold = Task { for await _ in gate { break } }
+        model.videoPreset = .hd1080
+        model.setPreviewShown(true)
+        for _ in 0..<10 { await Task.yield() }
+        model.start(now: Date())
+        release.yield()
+        release.finish()
+        await model.settleVideo()
+        model.stop()
+        await model.settleVideo()
+        XCTAssertEqual(primary.calls.last, "preview 1080p")
+        XCTAssertEqual(model.cameraTiles.count, 1)
+    }
+
+    func testAudioOnlyTakeStartedWhileThePreviewOpensClosesTheCamera() async {
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        primary.previewHold = Task { for await _ in gate { break } }
+        model.videoPreset = .hd1080
+        model.setPreviewShown(true)
+        for _ in 0..<10 { await Task.yield() }
+        model.videoPreset = .off
+        model.start(now: Date())
+        release.yield()
+        release.finish()
+        await model.settleVideo()
+        XCTAssertEqual(primary.calls.last, "close", "no camera stays on during an audio-only take")
+    }
+
     func testLeavingTheStudioClosesLayoutCameras() async {
         model.videoPreset = .hd1080
         model.layout = twoCameraLayout()

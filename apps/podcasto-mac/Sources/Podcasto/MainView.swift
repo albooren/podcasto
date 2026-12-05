@@ -48,6 +48,7 @@ struct MainView: View {
         .onAppear(perform: updatePreview)
         .onDisappear { model.setPreviewShown(false) }
         .onChange(of: nav.page) { _, _ in updatePreview() }
+        .onChange(of: join.holdsCamera) { _, _ in updatePreview() }
         .onChange(of: model.isRecording) { _, _ in refreshRecordings() }
         .onChange(of: model.interrupted) { _, _ in refreshRecordings() }
         .onChange(of: model.sessionsRoot) { _, _ in refreshRecordings() }
@@ -86,7 +87,8 @@ struct MainView: View {
     }
 
     private func updatePreview() {
-        model.setPreviewShown(nav.page == .studio && NSApp.isActive)
+        // Not while a guest session has the camera open: one camera, one owner.
+        model.setPreviewShown(nav.page == .studio && NSApp.isActive && !join.holdsCamera)
     }
 
     private func refreshRecordings() {
