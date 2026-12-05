@@ -62,6 +62,11 @@ public struct GuestRow: Identifiable, Equatable, Sendable {
     public var video: String? = nil
     /// Their live audio level (0…1) as heard here.
     public var level: Float = 0
+
+    /// Their name, or "Konuk N" when they gave none.
+    public var displayName: String {
+        name.trimmingCharacters(in: .whitespaces).isEmpty ? "Konuk \(id)" : name
+    }
 }
 
 /// The host's room: invite link, guests and their controls. Polled ~20 times a second.
@@ -121,6 +126,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     }
 
     public func close() {
+        peerLevels = PeerLevels()
         audio?.stop()
         audio = nil
         liveAudioNote = nil

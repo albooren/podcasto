@@ -25,7 +25,9 @@ public struct PeerLevels: Equatable, Sendable {
 /// the studio's "Son 5 dakika" picture.
 public struct LevelHistory: Equatable, Sendable {
     public struct Lane: Equatable, Sendable {
-        public let name: String
+        /// Who the lane belongs to (a channel or a guest id); names can repeat.
+        public let key: String
+        public fileprivate(set) var name: String
         public fileprivate(set) var values: [Float]
     }
 
@@ -38,23 +40,26 @@ public struct LevelHistory: Equatable, Sendable {
     }
 
     /// `levels` in display order; `time` is the take's clock in seconds.
-    public mutating func push(_ levels: [(name: String, level: Float)], at time: TimeInterval) {
+    /// A lane whose person is gone is dropped once its whole window is silent.
+    public mutating func push(_ levels: [(key: String, name: String, level: Float)], at time: TimeInterval) {
         let second = Int(time.rounded(.down))
         if let last = lastSecond, second < last { return }
         let advance = lastSecond.map { second - $0 } ?? 1
         lastSecond = second
-        for (name, _) in levels where !lanes.contains(where: { $0.name == name }) {
-            lanes.append(Lane(name: name, values: []))
+        for entry in levels where !lanes.contains(where: { $0.key == entry.key }) {
+            lanes.append(Lane(key: entry.key, name: entry.name, values: []))
         }
-        let byName = Dictionary(levels.map { ($0.name, $0.level) }, uniquingKeysWith: max)
-        lanes = lanes.map { lane in
+        let byKey = Dictionary(levels.map { ($0.key, $0) }, uniquingKeysWith: { a, b in a.level >= b.level ? a : b })
+        lanes = lanes.compactMap { lane in
             var values = lane.values
             if advance > 0 || values.isEmpty {
                 values += [Float](repeating: 0, count: min(seconds, max(1, advance)))
             }
-            values[values.count - 1] = max(values[values.count - 1], byName[lane.name] ?? 0)
+            let entry = byKey[lane.key]
+            values[values.count - 1] = max(values[values.count - 1], entry?.level ?? 0)
             if values.count > seconds { values.removeFirst(values.count - seconds) }
-            return Lane(name: lane.name, values: values)
+            if entry == nil, values.count == seconds, values.allSatisfy({ $0 == 0 }) { return nil }
+            return Lane(key: lane.key, name: entry?.name ?? lane.name, values: values)
         }
     }
 

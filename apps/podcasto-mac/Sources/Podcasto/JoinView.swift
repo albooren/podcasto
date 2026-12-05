@@ -323,7 +323,10 @@ private struct GuestCall: View {
                     }
                 }
         } else {
-            Text("Görüntü kaydı kapalı; yalnızca sesin kaydediliyor.")
+            Text(join.videoConsent
+                 ? "Kamera kayıt başlayınca açılır."
+                 : join.recordingElapsed != nil ? "Görüntü kaydı kapalı; yalnızca sesin kaydediliyor."
+                 : "Görüntü kaydı kapalı; kayıtta yalnızca sesin alınır.")
                 .foregroundStyle(Theme.muted)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .panel()
@@ -352,9 +355,11 @@ private struct TransferCard: View {
                 Text("kayıt sürerken parça parça gider").font(.system(size: 11)).foregroundStyle(Theme.muted)
             }
             if let t = join.transfer {
-                bar("Ses", done: t.audioDone || t.done, acked: t.ackedBytes, total: t.totalBytes)
+                bar("Ses", done: t.audioDone || t.done, failed: t.failure != nil && !t.audioDone && !t.done,
+                    acked: t.ackedBytes, total: t.totalBytes)
                 if t.videoTotalBytes > 0 {
-                    bar("Görüntü", done: t.done, acked: t.videoAckedBytes, total: t.videoTotalBytes)
+                    bar("Görüntü", done: t.done, failed: t.failure != nil && !t.done,
+                        acked: t.videoAckedBytes, total: t.videoTotalBytes)
                 }
                 if let text = join.transferText {
                     Text(text)
@@ -370,21 +375,21 @@ private struct TransferCard: View {
         .panel()
     }
 
-    private func bar(_ label: String, done: Bool, acked: UInt64, total: UInt64) -> some View {
+    private func bar(_ label: String, done: Bool, failed: Bool, acked: UInt64, total: UInt64) -> some View {
         let fraction = done ? 1 : total == 0 ? 0 : min(1, Double(acked) / Double(total))
         return HStack(spacing: 12) {
             Text(label).font(.system(size: 14, weight: .bold)).frame(width: 70, alignment: .leading)
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 4).fill(Color(hex: 0x0B0C0E))
-                    RoundedRectangle(cornerRadius: 4).fill(done ? Theme.ok : Theme.live)
+                    RoundedRectangle(cornerRadius: 4).fill(done ? Theme.ok : failed ? Theme.warn : Theme.live)
                         .frame(width: geo.size.width * fraction)
                 }
             }
             .frame(height: 12)
-            Text(done ? "✓" : "%\(Int(fraction * 100)) · \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file))")
+            Text(done ? "✓" : failed ? "gönderilemedi" : "%\(Int(fraction * 100)) · \(ByteCountFormatter.string(fromByteCount: Int64(total), countStyle: .file))")
                 .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(done ? Theme.ok : Theme.muted)
+                .foregroundStyle(done ? Theme.ok : failed ? Theme.warn : Theme.muted)
                 .frame(width: 120, alignment: .trailing)
         }
         .accessibilityElement(children: .combine)

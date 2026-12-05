@@ -76,7 +76,7 @@ struct MainView: View {
     @ViewBuilder private var page: some View {
         switch nav.page {
         case .studio:
-            StudioPage(model: model, room: room, merge: merge, nav: nav)
+            StudioPage(model: model, room: room, merge: merge, nav: nav, guestHoldsCamera: join.holdsCamera)
         case .invite:
             PageScroll(title: "Konuk davet et",
                        detail: "Uzaktaki konuklar bağlantıyla Podcasto'dan katılır. Her biri kendi Mac'inde kaydeder; dosyalar kayıttan sonra buraya gelir.") {
