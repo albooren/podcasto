@@ -12,13 +12,13 @@ struct HealthPanel: View {
             row("Disk", model.diskLeft.map { "\($0) yer var" } ?? "—",
                 level: (s?.diskSecondsLeft ?? .max) < 1800 ? .warn : .ok)
             if let video = model.videoText {
-                row("Görüntü", video, level: video.hasPrefix("Görüntü kaydediliyor") || video == "Görüntü kaydedildi" ? .ok : .warn)
+                row("Görüntü", video, level: videoLevel(video))
             }
             row("Kayıp örnek", s.map { "\($0.droppedFrames)" } ?? "—", level: (s?.droppedFrames ?? 0) > 0 ? .warn : .ok)
             row("Boşluk", s.map { "\($0.gaps)" } ?? "—", level: (s?.gaps ?? 0) > 0 ? .warn : .ok)
             row("Aygıt kesintisi", s.map { "\($0.xruns)" } ?? "—", level: (s?.xruns ?? 0) > 0 ? .warn : .ok)
             if let failure = s?.failure {
-                Label(failure, systemImage: "exclamationmark.octagon.fill")
+                Label(MacState.explain(failure), systemImage: "exclamationmark.octagon.fill")
                     .foregroundStyle(Theme.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -39,12 +39,23 @@ struct HealthPanel: View {
 
     private var hasData: Bool { model.status != nil }
 
+    /// Green while recording, and after the take when nothing was added to "N kamera".
+    private func videoLevel(_ text: String) -> Level {
+        if text.hasPrefix("Görüntü kaydediliyor") { return .ok }
+        let parts = text.components(separatedBy: " · ")
+        return parts.first == "Görüntü kaydedildi" && parts.count <= 2 ? .ok : .warn
+    }
+
     private func row(_ name: String, _ value: String, level: Level) -> some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
             Circle().fill(!hasData ? Theme.track : level == .ok ? Theme.ok : Theme.warn).frame(width: 7, height: 7)
-            Text(name)
-            Spacer()
-            Text(value).font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.muted)
+            Text(name).fixedSize()
+            Spacer(minLength: 8)
+            Text(value)
+                .font(.system(size: 12, design: .monospaced))
+                .foregroundStyle(Theme.muted)
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

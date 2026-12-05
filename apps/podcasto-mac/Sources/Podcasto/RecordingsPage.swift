@@ -87,10 +87,11 @@ struct RecordingsPage: View {
                     refresh()
                 }
                 .disabled(model.isRecording)
+                .buttonStyle(.secondary)
             case .finished:
-                Button("Birleştir") { merging = row.id }.disabled(model.isRecording)
+                Button("Birleştir") { merging = row.id }.disabled(model.isRecording).buttonStyle(.secondary)
             case .merged:
-                Button("Yeniden birleştir") { merging = row.id }.disabled(model.isRecording)
+                Button("Yeniden birleştir") { merging = row.id }.disabled(model.isRecording).buttonStyle(.secondary)
             case .recordingNow, .failed:
                 EmptyView()
             }
@@ -99,6 +100,7 @@ struct RecordingsPage: View {
             } label: {
                 Image(systemName: "folder")
             }
+            .buttonStyle(.secondary)
             .help("Finder'da göster")
             .accessibilityLabel("Finder'da göster")
         }

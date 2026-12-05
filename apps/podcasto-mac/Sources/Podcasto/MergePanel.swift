@@ -20,6 +20,7 @@ struct MergePanel: View {
                 Button(isDone ? "Yeniden birleştir" : "Birleştir") {
                     Task { await merge.run(dir: dir) }
                 }
+                .buttonStyle(.secondary)
                 .disabled(merge.isRunning)
             }
             Text("Konuk kayıtları host'un zaman çizgisine hizalanır; teslim klasörüne eşit uzunlukta izler, karışım (\(Int(merge.lufsTarget)) LUFS) ve işaretler yazılır. Asıl kayıtlar değişmez.")
@@ -52,6 +53,7 @@ struct MergePanel: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Button("Teslim klasörünü göster") { reveal(URL(fileURLWithPath: report.dir)) }
+                    .buttonStyle(.secondary)
             case .failed(let message):
                 Label(message, systemImage: "exclamationmark.octagon.fill").foregroundStyle(Theme.warn)
             case .idle, .running:

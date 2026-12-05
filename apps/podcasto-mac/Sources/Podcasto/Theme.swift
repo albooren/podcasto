@@ -49,6 +49,15 @@ struct SectionTitle: View {
     }
 }
 
+/// Control heights, so buttons next to each other line up and keep their size when
+/// one is swapped for another (record ↔ hold to stop).
+enum ControlSize {
+    /// Buttons in the header bar.
+    static let header: CGFloat = 30
+    /// Buttons inside panels and list rows.
+    static let panel: CGFloat = 24
+}
+
 /// The red record button of the design; keeps its colour when the window is inactive.
 struct RecordButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
@@ -57,9 +66,33 @@ struct RecordButtonStyle: ButtonStyle {
         configuration.label
             .font(.system(size: 13, weight: .bold))
             .padding(.horizontal, 14)
-            .padding(.vertical, 7)
+            .frame(height: ControlSize.header)
             .background(Theme.record.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 8))
             .foregroundStyle(.white)
             .opacity(isEnabled ? 1 : 0.4)
     }
+}
+
+/// The grey button used everywhere except for recording: one look, one height per place.
+struct SecondaryButtonStyle: ButtonStyle {
+    var height: CGFloat = ControlSize.panel
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: height >= ControlSize.header ? 13 : 12, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, height >= ControlSize.header ? 12 : 9)
+            .frame(height: height)
+            .background(configuration.isPressed ? Theme.track : Theme.control,
+                        in: RoundedRectangle(cornerRadius: height >= ControlSize.header ? 8 : 6))
+            .foregroundStyle(Theme.text)
+            .opacity(isEnabled ? 1 : 0.4)
+            .contentShape(Rectangle())
+    }
+}
+
+extension ButtonStyle where Self == SecondaryButtonStyle {
+    static var secondary: SecondaryButtonStyle { SecondaryButtonStyle() }
+    static var header: SecondaryButtonStyle { SecondaryButtonStyle(height: ControlSize.header) }
 }
