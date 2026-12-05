@@ -9,6 +9,8 @@ pub enum RecorderError {
     Io(#[from] std::io::Error),
     #[error("WAV error: {0}")]
     Wav(#[from] hound::Error),
+    #[error("session manifest error: {0}")]
+    Manifest(#[from] serde_json::Error),
     #[error("{path} is not a repairable WAV file: {reason}")]
     InvalidWav { path: PathBuf, reason: String },
 }
