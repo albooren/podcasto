@@ -17,8 +17,8 @@ struct RecoveryBanner: View {
                     Text(session.title)
                     Text(formatElapsed(frames: session.framesWritten)).foregroundStyle(Theme.muted)
                     Spacer()
-                    Button("Göster") { reveal(URL(fileURLWithPath: session.dir)) }
-                    Button("Onar") { model.repair(session) }
+                    Button("Göster") { reveal(URL(fileURLWithPath: session.dir)) }.buttonStyle(.secondary)
+                    Button("Onar") { model.repair(session) }.buttonStyle(.secondary)
                 }
             }
         }

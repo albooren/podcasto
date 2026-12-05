@@ -67,6 +67,7 @@ private struct VideoOffPanel: View {
                 .foregroundStyle(Theme.muted)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Görüntüyü aç (1080p)") { model.turnOnVideo() }
+                .buttonStyle(.secondary)
                 .buttonStyle(.borderedProminent)
                 .disabled(model.isRecording)
         }
@@ -160,6 +161,9 @@ private struct CameraTiles: View {
             HStack(spacing: 6) {
                 Text(tile.title)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .help(tile.title)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
@@ -169,6 +173,7 @@ private struct CameraTiles: View {
                                                         set: { model.setCameraRecorded(tile.id, $0) }))
                         .toggleStyle(.switch)
                         .controlSize(.mini)
+                        .fixedSize()
                         .font(.system(size: 11, weight: .medium))
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
@@ -210,7 +215,7 @@ private struct GuestSummary: View {
             SectionTitle(text: "Konuklar")
             Text(waiting > 0 ? "\(inRoom) konuk odada · \(waiting) bekliyor" : "\(inRoom) konuk odada")
                 .foregroundStyle(waiting > 0 ? Theme.warn : Theme.text)
-            Button("Konukları yönet", action: open).buttonStyle(.borderless)
+            Button("Konukları yönet", action: open).buttonStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .panel()
@@ -240,6 +245,7 @@ struct HeaderBar: View {
                 } label: {
                     Label("Stüdyo düzeni", systemImage: "rectangle.3.group")
                 }
+                .buttonStyle(.header)
                 .help("Kişiler, kameralar ve genel plan")
                 .sheet(isPresented: $showLayout) {
                     StudioLayoutView(model: model) { showLayout = false }
@@ -251,12 +257,12 @@ struct HeaderBar: View {
                 } label: {
                     Label("İşaret", systemImage: "bookmark.fill")
                 }
+                .buttonStyle(.header)
                 .help("İşaret ekle (⌘M)")
                 HoldToStopButton { model.stop() }
             } else if case .finished = model.phase {
                 Button("Yeni kayıt") { model.newRecording() }
-                    .buttonStyle(.borderedProminent)
-                    .tint(Theme.control)
+                    .buttonStyle(.header)
             } else {
                 Button {
                     model.start(now: Date())
@@ -268,6 +274,7 @@ struct HeaderBar: View {
                 .keyboardShortcut("r", modifiers: .command)
             }
         }
+        .frame(height: ControlSize.header)
         .padding(.horizontal, 16)
         .padding(.top, 30)
         .padding(.bottom, 12)
@@ -289,7 +296,7 @@ private struct Tally: View {
                 .font(.system(size: 12, weight: .semibold))
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .frame(height: 24)
         .background(model.isRecording ? Theme.record.opacity(0.18) : Theme.control, in: Capsule())
         .foregroundStyle(model.isRecording ? Color(hex: 0xFF7275) : Theme.muted)
     }
@@ -311,12 +318,12 @@ struct HoldToStopButton: View {
                 Circle().trim(from: 0, to: progress).stroke(.white, lineWidth: 2).rotationEffect(.degrees(-90))
                 RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 7, height: 7)
             }
-            .frame(width: 18, height: 18)
+            .frame(width: 16, height: 16)
             Text(pressing ? "Bırakmayın…" : "Durdurmak için basılı tut")
                 .font(.system(size: 13, weight: .bold))
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 7)
+        .frame(height: ControlSize.header)
         .background(Theme.record, in: RoundedRectangle(cornerRadius: 8))
         .foregroundStyle(.white)
         .contentShape(Rectangle())
@@ -393,6 +400,7 @@ private struct SummaryCard: View {
                 Text("session.json yazılamadı: \(manifestError). Ses dosyaları tam.").foregroundStyle(Theme.warn)
             }
             Button("Finder'da göster") { reveal(URL(fileURLWithPath: summary.dir)) }
+                .buttonStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .panel()
