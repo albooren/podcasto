@@ -22,7 +22,7 @@ final class MergeModelTests: XCTestCase {
     var api: FakeMerge!
     var model: MergeModel!
 
-    override func setUp() {
+    override func setUp() async throws {
         api = FakeMerge()
         model = MergeModel(api: api, defaults: UserDefaults(suiteName: "merge-\(UUID())")!)
     }
