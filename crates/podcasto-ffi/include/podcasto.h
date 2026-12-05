@@ -49,6 +49,12 @@ char *podcasto_scan_sessions(const char *root);
  *  "frames","state","failures"} */
 char *podcasto_repair(const char *dir);
 
+/* {"dir","lufs"?,"true_peak"?} -> {"dir","length_s","sources":[{"file","person","offset_ms",
+ *  "drift_ppm","confidence","method","uncertainty_ms","gaps_s"}],"problems",
+ *  "loudness":{"gain_db","limited_by_peak","lufs_after","true_peak_after_db"},
+ *  "lufs_target","true_peak_target"} | {"error"}. Blocking: call off the main thread. */
+char *podcasto_merge(const char *config_json);
+
 void podcasto_string_free(char *s);
 
 /* ---- Live rooms ---------------------------------------------------------------------- */

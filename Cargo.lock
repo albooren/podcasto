@@ -1030,6 +1030,7 @@ dependencies = [
  "clap",
  "ctrlc",
  "hound",
+ "merge",
  "recorder",
  "serde_json",
  "tempfile",
@@ -1039,6 +1040,7 @@ dependencies = [
 name = "podcasto-ffi"
 version = "0.1.0"
 dependencies = [
+ "merge",
  "recorder",
  "room",
  "serde",
