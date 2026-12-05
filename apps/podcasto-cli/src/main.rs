@@ -48,8 +48,11 @@ enum Command {
         #[arg(long, value_delimiter = ',')]
         labels: Vec<String>,
         /// Stop after this many seconds (default: until Ctrl-C)
-        #[arg(long, value_name = "SECONDS")]
-        duration: Option<f64>,
+        #[arg(long, value_name = "SECONDS", value_parser = parse_seconds)]
+        duration: Option<Duration>,
+        /// Keep recording even if the input delivers only digital silence
+        #[arg(long)]
+        allow_silence: bool,
     },
     /// Make every track readable again after an unclean shutdown
     Repair {
@@ -77,7 +80,15 @@ fn run(cli: Cli) -> Result<ExitCode> {
             synthetic,
             labels,
             duration,
-        } => record(out, device, synthetic, labels, duration),
+            allow_silence,
+        } => record(RecordArgs {
+            out,
+            device,
+            synthetic,
+            labels,
+            duration,
+            allow_silence,
+        }),
         Command::Repair { session_dir } => repair(&session_dir),
     }
 }
@@ -115,13 +126,36 @@ fn state_name(state: SessionState) -> &'static str {
     }
 }
 
-fn record(
+fn parse_seconds(value: &str) -> Result<Duration, String> {
+    let secs: f64 = value
+        .parse()
+        .map_err(|_| format!("\"{value}\" is not a number of seconds"))?;
+    if !secs.is_finite() || secs <= 0.0 {
+        return Err(format!(
+            "duration must be a positive number of seconds, got {value}"
+        ));
+    }
+    Duration::try_from_secs_f64(secs).map_err(|e| e.to_string())
+}
+
+struct RecordArgs {
     out: PathBuf,
     device: Option<String>,
     synthetic: Option<u16>,
     labels: Vec<String>,
-    duration: Option<f64>,
-) -> Result<ExitCode> {
+    duration: Option<Duration>,
+    allow_silence: bool,
+}
+
+fn record(args: RecordArgs) -> Result<ExitCode> {
+    let RecordArgs {
+        out,
+        device,
+        synthetic,
+        labels,
+        duration,
+        allow_silence,
+    } = args;
     let source: Box<dyn AudioSource> = match synthetic {
         Some(channels) => Box::new(SyntheticSource::new(channels)),
         None => Box::new(CpalSource::open(device.as_deref())?),
@@ -136,6 +170,11 @@ fn record(
     let cfg = RecordConfig {
         out_dir: out.clone(),
         labels,
+        silence_timeout: if allow_silence {
+            None
+        } else {
+            RecordConfig::default().silence_timeout
+        },
         ..RecordConfig::default()
     };
 
@@ -150,11 +189,10 @@ fn record(
         "Recording {channels} channels from \"{name}\" to {} — Ctrl-C to stop",
         out.display()
     );
-    let limit = duration.map(Duration::from_secs_f64);
     let started = Instant::now();
     while !interrupted.load(Ordering::Acquire)
-        && !recorder.is_failed()
-        && limit.is_none_or(|l| started.elapsed() < l)
+        && recorder.is_running()
+        && duration.is_none_or(|l| started.elapsed() < l)
     {
         thread::sleep(Duration::from_millis(20));
     }
@@ -176,6 +214,11 @@ fn print_summary(s: &SessionSummary) {
     );
     if let Some(reason) = &s.stop_reason {
         println!("Stop reason: {reason}");
+    }
+    if let Some(err) = &s.manifest_error {
+        eprintln!(
+            "warning: session.json could not be updated ({err}); the tracks are complete, run `podcasto repair` on the session to rewrite it"
+        );
     }
 }
 

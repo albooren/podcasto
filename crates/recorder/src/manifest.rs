@@ -7,6 +7,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::RecorderError;
+use crate::sink::Gap;
 use crate::tracks::TrackSpec;
 
 /// File name of the manifest inside a session directory.
@@ -36,6 +37,12 @@ pub struct SessionManifest {
     pub first_callback_host_ns: Option<u64>,
     pub frames_written: u64,
     pub dropped_frames: u64,
+    /// Where dropped frames were replaced by silence, in track frames.
+    #[serde(default)]
+    pub gaps: Vec<Gap>,
+    /// Device-reported glitches (non-fatal).
+    #[serde(default)]
+    pub xruns: u64,
     pub state: SessionState,
     pub stop_reason: Option<String>,
 }
@@ -75,6 +82,8 @@ mod tests {
             first_callback_host_ns: Some(123_456_789),
             frames_written: 48_000,
             dropped_frames: 0,
+            gaps: Vec::new(),
+            xruns: 0,
             state: SessionState::Recording,
             stop_reason: None,
         }

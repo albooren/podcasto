@@ -7,13 +7,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rtrb::Consumer;
-
 use crate::RecorderError;
 use crate::manifest::{SessionManifest, SessionState};
-use crate::sink::{SinkStats, capture_channel};
+use crate::sink::{CaptureReceiver, SinkStats, capture_channel};
 use crate::source::AudioSource;
-use crate::tracks::{BIT_DEPTH, SAMPLE_RATE, TrackSet, TrackSpec, track_file_name};
+use crate::tracks::{BIT_DEPTH, MAX_WAV_FRAMES, SAMPLE_RATE, TrackSet, TrackSpec, track_file_name};
+
+/// Stop reason when the WAV size limit is reached.
+pub const SIZE_LIMIT_REASON: &str =
+    "track size limit reached (4 GiB WAV, about 8 h 17 min at 48 kHz / 24-bit)";
+/// Failure reason when the source delivers only exact zeros.
+pub const SILENCE_REASON: &str = "no audio signal: every sample has been digital silence; the input may be muted or blocked (check System Settings → Privacy & Security → Microphone)";
 
 /// How and where to record.
 #[derive(Debug, Clone)]
@@ -25,6 +29,10 @@ pub struct RecordConfig {
     pub ring_seconds: f32,
     /// How often track headers and the manifest are brought up to date on disk.
     pub flush_interval: Duration,
+    /// Fail if nothing but exact digital zero arrives for this long; `None` disables the check.
+    pub silence_timeout: Option<Duration>,
+    /// Stop cleanly once every track holds this many frames.
+    pub max_frames: u64,
 }
 
 impl Default for RecordConfig {
@@ -34,6 +42,8 @@ impl Default for RecordConfig {
             labels: Vec::new(),
             ring_seconds: 2.0,
             flush_interval: Duration::from_secs(1),
+            silence_timeout: Some(Duration::from_secs(3)),
+            max_frames: MAX_WAV_FRAMES,
         }
     }
 }
@@ -46,6 +56,8 @@ pub struct SessionSummary {
     pub dropped_frames: u64,
     pub state: SessionState,
     pub stop_reason: Option<String>,
+    /// Set when the final `session.json` could not be written; the tracks are still complete.
+    pub manifest_error: Option<String>,
 }
 
 /// A running recording.
@@ -116,20 +128,27 @@ impl Recorder {
             first_callback_host_ns: None,
             frames_written: 0,
             dropped_frames: 0,
+            gaps: Vec::new(),
+            xruns: 0,
             state: SessionState::Recording,
             stop_reason: None,
         };
         manifest.write_atomic(&cfg.out_dir)?;
 
-        let ring_frames = (cfg.ring_seconds.max(0.1) * SAMPLE_RATE as f32) as usize;
-        let (sink, consumer, stats) = capture_channel(usize::from(channels), ring_frames);
+        let ring_frames = (cfg.ring_seconds.max(0.005) * SAMPLE_RATE as f32) as usize;
+        let (sink, receiver, stats) = capture_channel(usize::from(channels), ring_frames);
         let stop = Arc::new(AtomicBool::new(false));
         let writer = {
             let job = WriterJob {
                 dir: cfg.out_dir.clone(),
                 channels: usize::from(channels),
                 flush_interval: cfg.flush_interval,
-                consumer,
+                silence_frames: cfg
+                    .silence_timeout
+                    .map(|t| (t.as_secs_f64() * f64::from(SAMPLE_RATE)) as u64),
+                max_frames: cfg.max_frames,
+                limit_reached: false,
+                receiver,
                 tracks,
                 manifest,
                 stats: Arc::clone(&stats),
@@ -158,6 +177,11 @@ impl Recorder {
         self.stats.failed.load(Ordering::Acquire)
     }
 
+    /// False once the writer has stopped on its own (failure, size limit or panic).
+    pub fn is_running(&self) -> bool {
+        !self.writer.is_finished()
+    }
+
     /// Stops the source, drains everything captured, finalizes files and the manifest.
     pub fn stop(mut self) -> Result<SessionSummary, RecorderError> {
         self.source.stop();
@@ -175,7 +199,10 @@ struct WriterJob {
     dir: PathBuf,
     channels: usize,
     flush_interval: Duration,
-    consumer: Consumer<f32>,
+    silence_frames: Option<u64>,
+    max_frames: u64,
+    limit_reached: bool,
+    receiver: CaptureReceiver,
     tracks: TrackSet,
     manifest: SessionManifest,
     stats: Arc<SinkStats>,
@@ -183,16 +210,17 @@ struct WriterJob {
 }
 
 impl WriterJob {
-    /// Moves every whole frame currently in the ring buffer into the track files.
-    fn drain(&mut self) -> Result<(), RecorderError> {
-        let available = self.consumer.slots();
-        let whole = available - available % self.channels;
-        if whole == 0 {
-            return Ok(());
-        }
+    fn room(&self) -> u64 {
+        self.max_frames.saturating_sub(self.tracks.frames_written())
+    }
+
+    /// Writes up to `frames` frames from the ring buffer; returns how many were written.
+    fn write_from_ring(&mut self, frames: usize) -> Result<usize, RecorderError> {
+        let samples = frames * self.channels;
         let chunk = self
-            .consumer
-            .read_chunk(whole)
+            .receiver
+            .samples
+            .read_chunk(samples)
             .map_err(|e| std::io::Error::other(e.to_string()))?;
         // The ring holds whole frames and its capacity is a multiple of the channel
         // count, so both slices start and end on frame boundaries.
@@ -200,7 +228,44 @@ impl WriterJob {
         self.tracks.write_interleaved(first)?;
         self.tracks.write_interleaved(second)?;
         chunk.commit_all();
-        Ok(())
+        Ok(frames)
+    }
+
+    /// Moves every whole frame in the ring buffer into the tracks, inserting silence where
+    /// frames were dropped so the timeline stays intact.
+    fn drain(&mut self) -> Result<(), RecorderError> {
+        loop {
+            // Read the sample count before peeking gaps: a gap is published before the
+            // frames that follow it, so any frame seen here has its preceding gap visible.
+            let available = (self.receiver.samples.slots() / self.channels) as u64;
+            let position = self.tracks.frames_written();
+            if self.room() == 0 {
+                self.limit_reached = available > 0 || !self.receiver.gaps.is_empty();
+                return Ok(());
+            }
+            if let Ok(gap) = self.receiver.gaps.peek().copied()
+                && gap.at_frame <= position
+            {
+                let frames = gap.frames.min(self.room());
+                self.tracks.write_silence(frames)?;
+                self.manifest.gaps.push(crate::sink::Gap {
+                    at_frame: position,
+                    frames,
+                });
+                let _ = self.receiver.gaps.pop();
+                continue;
+            }
+            let until_gap = self
+                .receiver
+                .gaps
+                .peek()
+                .map_or(u64::MAX, |g| g.at_frame - position);
+            let frames = available.min(until_gap).min(self.room());
+            if frames == 0 {
+                return Ok(());
+            }
+            self.write_from_ring(frames as usize)?;
+        }
     }
 
     fn sync_manifest(&mut self) {
@@ -208,12 +273,22 @@ impl WriterJob {
         self.manifest.first_callback_host_ns = (first != 0).then_some(first);
         self.manifest.frames_written = self.tracks.frames_written();
         self.manifest.dropped_frames = self.stats.dropped_frames.load(Ordering::Relaxed);
+        self.manifest.xruns = self.stats.xruns.load(Ordering::Relaxed);
     }
 
+    /// Track headers must reach disk; a manifest write failure is retried next time.
     fn checkpoint(&mut self) -> Result<(), RecorderError> {
         self.tracks.flush()?;
         self.sync_manifest();
-        self.manifest.write_atomic(&self.dir)
+        let _ = self.manifest.write_atomic(&self.dir);
+        Ok(())
+    }
+
+    fn silence_timed_out(&self) -> bool {
+        self.silence_frames.is_some_and(|limit| {
+            !self.stats.signal_seen.load(Ordering::Relaxed)
+                && self.stats.frames_captured.load(Ordering::Relaxed) >= limit
+        })
     }
 
     fn record_loop(&mut self) -> Result<(), RecorderError> {
@@ -222,7 +297,11 @@ impl WriterJob {
             let stopping =
                 self.stop.load(Ordering::Acquire) || self.stats.failed.load(Ordering::Acquire);
             self.drain()?;
-            if stopping {
+            if stopping || self.limit_reached {
+                return Ok(());
+            }
+            if self.silence_timed_out() {
+                self.stats.fail(SILENCE_REASON.to_string());
                 return Ok(());
             }
             if last_flush.elapsed() >= self.flush_interval {
@@ -249,14 +328,20 @@ impl WriterJob {
         } else {
             SessionState::Finished
         };
-        self.manifest.stop_reason = failure.clone();
-        self.manifest.write_atomic(&self.dir)?;
+        let stop_reason =
+            failure.or_else(|| self.limit_reached.then(|| SIZE_LIMIT_REASON.to_string()));
+        self.manifest.stop_reason = stop_reason.clone();
+        let manifest_error = self.manifest.write_atomic(&self.dir).err().map(|e| {
+            let _ = std::fs::remove_file(self.dir.join("session.json.tmp"));
+            e.to_string()
+        });
         Ok(SessionSummary {
             dir: self.dir,
             frames_written: self.manifest.frames_written,
             dropped_frames: self.manifest.dropped_frames,
             state: self.manifest.state,
-            stop_reason: failure,
+            stop_reason,
+            manifest_error,
         })
     }
 }

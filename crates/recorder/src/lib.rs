@@ -7,6 +7,7 @@ pub mod cpal_source;
 pub mod engine;
 pub mod error;
 pub mod manifest;
+pub mod permission;
 pub mod repair;
 pub mod sink;
 pub mod source;

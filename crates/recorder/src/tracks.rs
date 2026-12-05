@@ -13,6 +13,8 @@ use crate::convert::deinterleave_into;
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Session bit depth (signed integer PCM).
 pub const BIT_DEPTH: u16 = 24;
+/// Most frames a mono 24-bit WAV can hold: its data size is a 32-bit field (≈ 8 h 17 min).
+pub const MAX_WAV_FRAMES: u64 = (u32::MAX as u64 - 4096) / 3;
 
 /// One input channel and the file it is recorded to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88,6 +90,17 @@ impl TrackSet {
             }
         }
         self.frames_written += (data.len() / channels) as u64;
+        Ok(())
+    }
+
+    /// Appends `frames` frames of digital silence to every track.
+    pub fn write_silence(&mut self, frames: u64) -> Result<(), RecorderError> {
+        for writer in &mut self.writers {
+            for _ in 0..frames {
+                writer.write_sample(0i32)?;
+            }
+        }
+        self.frames_written += frames;
         Ok(())
     }
 

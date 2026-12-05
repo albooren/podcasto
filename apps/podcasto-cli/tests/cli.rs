@@ -152,3 +152,42 @@ fn repair_reports_ok_on_clean_session() {
     );
     assert_eq!(manifest(&dir)["state"], "finished");
 }
+
+#[test]
+fn sigterm_finalizes_session() {
+    let tmp = temp_dir();
+    let dir = tmp.path().join("term");
+    let mut child = bin()
+        .args(["record", "--synthetic", "1", "--out"])
+        .arg(&dir)
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !dir.join("session.json").exists() {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let status = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    child.wait().unwrap();
+    assert_eq!(manifest(&dir)["state"], "finished");
+}
+
+#[test]
+fn invalid_duration_is_rejected_before_any_file() {
+    let tmp = temp_dir();
+    for bad in ["nan", "inf", "-1", "0"] {
+        let dir = tmp.path().join(format!("bad {bad}"));
+        let out = bin()
+            .args(["record", "--synthetic", "1", "--duration", bad, "--out"])
+            .arg(&dir)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{bad}: {}", text(&out));
+        assert!(!dir.exists(), "{bad} created the session dir");
+    }
+}

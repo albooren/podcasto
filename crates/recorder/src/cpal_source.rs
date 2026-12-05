@@ -4,6 +4,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, ErrorKind, Stream, StreamConfig};
 
 use crate::RecorderError;
+use crate::permission::{check_mic_access, mic_access};
 use crate::sink::CaptureSink;
 use crate::source::AudioSource;
 use crate::tracks::SAMPLE_RATE;
@@ -119,6 +120,7 @@ pub struct CpalSource {
 impl CpalSource {
     /// Opens the named device (`None` = system default) and checks it can record at 48 kHz.
     pub fn open(query: Option<&str>) -> Result<CpalSource, RecorderError> {
+        check_mic_access(mic_access())?;
         let host = cpal::default_host();
         let device = match query {
             None => host
@@ -163,6 +165,8 @@ impl AudioSource for CpalSource {
     }
 
     fn start(&mut self, mut sink: CaptureSink) -> Result<(), RecorderError> {
+        // Initialize the clock's timebase here, not inside the first real-time callback.
+        crate::clock::now_ns();
         let stats = sink.stats();
         let config = StreamConfig {
             channels: self.channels,
@@ -175,7 +179,9 @@ impl AudioSource for CpalSource {
                 config,
                 move |data: &[f32], _: &cpal::InputCallbackInfo| sink.push_interleaved(data),
                 move |err: cpal::Error| {
-                    if is_fatal(err.kind()) {
+                    if err.kind() == ErrorKind::Xrun {
+                        stats.note_xrun();
+                    } else if is_fatal(err.kind()) {
                         stats.fail(err.to_string());
                     }
                 },

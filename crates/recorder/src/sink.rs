@@ -5,8 +5,20 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rtrb::{Consumer, Producer, RingBuffer};
+use serde::{Deserialize, Serialize};
 
 use crate::clock;
+
+/// Room for gap events between two writer passes; a full queue merges into the pending gap.
+const GAP_QUEUE: usize = 64;
+
+/// Frames lost to a full ring buffer, positioned on the session timeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Gap {
+    /// Timeline frame (counting captured and dropped frames) where the loss starts.
+    pub at_frame: u64,
+    pub frames: u64,
+}
 
 /// Counters shared between the audio callback, the source and the writer thread.
 #[derive(Debug, Default)]
@@ -17,6 +29,10 @@ pub struct SinkStats {
     pub frames_captured: AtomicU64,
     /// Monotonic host time of the first data callback; 0 until it happens.
     pub first_callback_ns: AtomicU64,
+    /// True once any sample differs from exact digital zero.
+    pub signal_seen: AtomicBool,
+    /// Device-reported overruns/underruns (non-fatal glitches).
+    pub xruns: AtomicU64,
     /// Set when the source reports an unrecoverable error.
     pub failed: AtomicBool,
     failure: Mutex<Option<String>>,
@@ -35,18 +51,54 @@ impl SinkStats {
     pub fn failure_message(&self) -> Option<String> {
         self.failure.lock().ok().and_then(|slot| slot.clone())
     }
+
+    /// Counts a device glitch. Real-time safe.
+    pub fn note_xrun(&self) {
+        self.xruns.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 /// Producer half used inside the audio callback. Never allocates or locks.
 pub struct CaptureSink {
     channels: usize,
     producer: Producer<f32>,
+    gaps: Producer<Gap>,
+    pending_gap: Option<Gap>,
+    timeline: u64,
     stats: Arc<SinkStats>,
     started: bool,
 }
 
+/// Writer-side halves: interleaved samples and the gaps between them.
+pub struct CaptureReceiver {
+    pub samples: Consumer<f32>,
+    pub gaps: Consumer<Gap>,
+}
+
 impl CaptureSink {
-    /// Pushes as many whole frames as fit; the rest are counted as dropped.
+    fn publish_pending_gap(&mut self) {
+        if let Some(gap) = self.pending_gap
+            && self.gaps.push(gap).is_ok()
+        {
+            self.pending_gap = None;
+        }
+    }
+
+    fn record_gap(&mut self, frames: u64) {
+        let at_frame = self.timeline;
+        match &mut self.pending_gap {
+            // Contiguous with the unpublished gap, or the queue is full: extend it.
+            Some(gap) if gap.at_frame + gap.frames == at_frame || self.gaps.is_full() => {
+                gap.frames += frames;
+            }
+            _ => {
+                self.publish_pending_gap();
+                self.pending_gap = Some(Gap { at_frame, frames });
+            }
+        }
+    }
+
+    /// Pushes as many whole frames as fit; the rest are counted and logged as a gap.
     pub fn push_interleaved(&mut self, data: &[f32]) {
         if !self.started {
             self.started = true;
@@ -54,20 +106,31 @@ impl CaptureSink {
                 .first_callback_ns
                 .store(clock::now_ns(), Ordering::Release);
         }
+        if !self.stats.signal_seen.load(Ordering::Relaxed) && data.iter().any(|&x| x != 0.0) {
+            self.stats.signal_seen.store(true, Ordering::Relaxed);
+        }
         let offered = data.len() / self.channels;
         let fit = (self.producer.slots() / self.channels).min(offered);
         if fit > 0 {
+            // Publish an earlier gap before the frames that follow it become visible.
+            self.publish_pending_gap();
             let samples = fit * self.channels;
             if let Ok(chunk) = self.producer.write_chunk_uninit(samples) {
                 chunk.fill_from_iter(data[..samples].iter().copied());
             }
+            self.timeline += fit as u64;
+        }
+        let dropped = (offered - fit) as u64;
+        if dropped > 0 {
+            self.record_gap(dropped);
+            self.timeline += dropped;
         }
         self.stats
             .frames_captured
             .fetch_add(fit as u64, Ordering::Relaxed);
         self.stats
             .dropped_frames
-            .fetch_add((offered - fit) as u64, Ordering::Relaxed);
+            .fetch_add(dropped, Ordering::Relaxed);
     }
 
     /// Number of interleaved channels per frame.
@@ -85,17 +148,21 @@ impl CaptureSink {
 pub fn capture_channel(
     channels: usize,
     capacity_frames: usize,
-) -> (CaptureSink, Consumer<f32>, Arc<SinkStats>) {
+) -> (CaptureSink, CaptureReceiver, Arc<SinkStats>) {
     let channels = channels.max(1);
-    let (producer, consumer) = RingBuffer::new(channels * capacity_frames.max(1));
+    let (producer, samples) = RingBuffer::new(channels * capacity_frames.max(1));
+    let (gap_producer, gaps) = RingBuffer::new(GAP_QUEUE);
     let stats = Arc::new(SinkStats::default());
     let sink = CaptureSink {
         channels,
         producer,
+        gaps: gap_producer,
+        pending_gap: None,
+        timeline: 0,
         stats: Arc::clone(&stats),
         started: false,
     };
-    (sink, consumer, stats)
+    (sink, CaptureReceiver { samples, gaps }, stats)
 }
 
 #[cfg(test)]
@@ -105,22 +172,23 @@ mod tests {
 
     #[test]
     fn overrun_counts_whole_frames() {
-        let (mut sink, mut cons, stats) = capture_channel(2, 4); // 8 samples
+        let (mut sink, mut rx, stats) = capture_channel(2, 4); // 8 samples
         sink.push_interleaved(&[0.1; 12]); // 6 frames offered
         assert_eq!(stats.frames_captured.load(Relaxed), 4);
         assert_eq!(stats.dropped_frames.load(Relaxed), 2);
-        let chunk = cons.read_chunk(8).unwrap();
+        let chunk = rx.samples.read_chunk(8).unwrap();
         assert_eq!(chunk.len(), 8);
         chunk.commit_all();
-        assert_eq!(cons.slots(), 0);
+        assert_eq!(rx.samples.slots(), 0);
+        assert_eq!(rx.gaps.slots(), 0); // gap stays pending until the next frames arrive
     }
 
     #[test]
     fn partial_trailing_frame_is_not_written() {
-        let (mut sink, cons, stats) = capture_channel(2, 8);
+        let (mut sink, rx, stats) = capture_channel(2, 8);
         sink.push_interleaved(&[0.1; 5]);
         assert_eq!(stats.frames_captured.load(Relaxed), 2);
-        assert_eq!(cons.slots(), 4);
+        assert_eq!(rx.samples.slots(), 4);
     }
 
     #[test]
@@ -131,6 +199,15 @@ mod tests {
         sink.push_interleaved(&[0.0; 2]);
         assert!(t1 > 0);
         assert_eq!(stats.first_callback_ns.load(Relaxed), t1);
+    }
+
+    #[test]
+    fn signal_seen_only_after_non_zero_sample() {
+        let (mut sink, _c, stats) = capture_channel(1, 16);
+        sink.push_interleaved(&[0.0; 4]);
+        assert!(!stats.signal_seen.load(Relaxed));
+        sink.push_interleaved(&[0.0, 1e-6]);
+        assert!(stats.signal_seen.load(Relaxed));
     }
 
     #[test]

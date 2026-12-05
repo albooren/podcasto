@@ -167,3 +167,216 @@ fn source_error_finalizes_files() {
     assert_eq!(m.state, SessionState::Failed);
     assert_eq!(m.stop_reason.as_deref(), Some("device unplugged"));
 }
+
+// ---- final-review fixes ----
+
+use recorder::sink::SinkStats;
+
+/// Hook run on the source thread before the script, with the shared counters.
+type BeforeHook = Box<dyn FnOnce(&SinkStats) + Send>;
+
+/// Fixture: replays a scripted list of (interleaved block, pause) pushes, then idles until stopped.
+struct ScriptedSource {
+    channels: u16,
+    script: Vec<(Vec<f32>, Duration)>,
+    before: Option<BeforeHook>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl ScriptedSource {
+    fn new(channels: u16, script: Vec<(Vec<f32>, Duration)>) -> ScriptedSource {
+        ScriptedSource {
+            channels,
+            script,
+            before: None,
+            stop: Arc::new(AtomicBool::new(false)),
+            handle: None,
+        }
+    }
+}
+
+impl AudioSource for ScriptedSource {
+    fn device_name(&self) -> String {
+        "Scripted fixture".to_string()
+    }
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+    fn start(&mut self, mut sink: CaptureSink) -> Result<(), RecorderError> {
+        let stop = Arc::clone(&self.stop);
+        let script = std::mem::take(&mut self.script);
+        let before = self.before.take();
+        self.handle = Some(thread::spawn(move || {
+            if let Some(f) = before {
+                f(&sink.stats());
+            }
+            for (block, pause) in script {
+                if stop.load(Ordering::Relaxed) {
+                    return;
+                }
+                sink.push_interleaved(&block);
+                thread::sleep(pause);
+            }
+        }));
+        Ok(())
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn wait_until_stopped(rec: &Recorder, max: Duration) {
+    let deadline = Instant::now() + max;
+    while rec.is_running() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn digital_silence_fails_with_permission_hint() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("silent");
+    let script = (0..40)
+        .map(|_| (vec![0.0; 480], Duration::from_millis(5)))
+        .collect();
+    let cfg = RecordConfig {
+        silence_timeout: Some(Duration::from_millis(300)),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(ScriptedSource::new(1, script)), cfg).unwrap();
+    wait_until_stopped(&rec, Duration::from_secs(3));
+    let summary = rec.stop().unwrap();
+    assert_eq!(summary.state, SessionState::Failed);
+    let reason = summary.stop_reason.unwrap();
+    assert!(reason.contains("digital silence"), "{reason}");
+    assert!(reason.contains("Microphone"), "{reason}");
+}
+
+#[test]
+fn silence_allowed_when_watchdog_disabled() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("silent ok");
+    let script = (0..40)
+        .map(|_| (vec![0.0; 480], Duration::from_millis(5)))
+        .collect();
+    let cfg = RecordConfig {
+        silence_timeout: None,
+        ..config(out, &[])
+    };
+    let rec = Recorder::start(Box::new(ScriptedSource::new(1, script)), cfg).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    assert_eq!(rec.stop().unwrap().state, SessionState::Finished);
+}
+
+#[test]
+fn dropped_frames_are_padded_with_silence_and_logged() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("overrun");
+    // Ring holds 480 frames; a 2000-frame burst overflows by 1520 frames at timeline frame 480.
+    let script = vec![
+        (vec![0.25; 2000], Duration::from_millis(100)),
+        (vec![0.5; 480], Duration::from_millis(10)),
+    ];
+    let cfg = RecordConfig {
+        ring_seconds: 0.01,
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(ScriptedSource::new(1, script)), cfg).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let summary = rec.stop().unwrap();
+    assert_eq!(summary.dropped_frames, 1520);
+    let s = read_track(&out, "track-01-ch1.wav");
+    assert_eq!(s.len(), 2480);
+    assert!(s[..480].iter().all(|&x| x == 2_097_152));
+    assert!(s[480..2000].iter().all(|&x| x == 0));
+    assert!(s[2000..].iter().all(|&x| x == 4_194_304));
+    let m = SessionManifest::read(&out).unwrap();
+    assert_eq!(m.gaps.len(), 1);
+    assert_eq!((m.gaps[0].at_frame, m.gaps[0].frames), (480, 1520));
+}
+
+#[test]
+fn xruns_are_counted_in_manifest() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("xrun");
+    let mut source = ScriptedSource::new(1, vec![(vec![0.1; 480], Duration::from_millis(10))]);
+    source.before = Some(Box::new(|stats: &SinkStats| {
+        stats.note_xrun();
+        stats.note_xrun();
+    }));
+    let rec = Recorder::start(Box::new(source), config(out.clone(), &[])).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    let summary = rec.stop().unwrap();
+    assert_eq!(summary.state, SessionState::Finished);
+    assert_eq!(SessionManifest::read(&out).unwrap().xruns, 2);
+}
+
+#[test]
+fn size_limit_stops_cleanly_with_reason() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("limit");
+    let cfg = RecordConfig {
+        max_frames: 4_801, // not a multiple of the 480-frame block, so overshoot is visible
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    wait_until_stopped(&rec, Duration::from_secs(3));
+    assert!(!rec.is_running());
+    let summary = rec.stop().unwrap();
+    assert_eq!(summary.state, SessionState::Finished);
+    assert_eq!(summary.frames_written, 4_801);
+    assert!(summary.stop_reason.unwrap().contains("4 GiB"));
+    assert_eq!(read_track(&out, "track-01-ch1.wav").len(), 4_801);
+}
+
+#[cfg(unix)]
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn manifest_checkpoint_failure_does_not_stop_audio() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("ro checkpoint");
+    let cfg = RecordConfig {
+        flush_interval: Duration::from_millis(100),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    set_mode(&out, 0o555); // session.json.tmp can no longer be created
+    thread::sleep(Duration::from_millis(500));
+    let running = rec.is_running();
+    set_mode(&out, 0o755);
+    assert!(
+        running,
+        "recording stopped because the manifest could not be written"
+    );
+    let summary = rec.stop().unwrap();
+    assert_eq!(summary.state, SessionState::Finished);
+    assert_eq!(
+        SessionManifest::read(&out).unwrap().state,
+        SessionState::Finished
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn final_manifest_failure_still_returns_summary() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("ro final");
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), config(out.clone(), &[])).unwrap();
+    thread::sleep(Duration::from_millis(200));
+    set_mode(&out, 0o555);
+    let result = rec.stop();
+    set_mode(&out, 0o755);
+    let summary = result.expect("summary must survive a manifest write failure");
+    assert_eq!(summary.state, SessionState::Finished);
+    assert!(summary.manifest_error.is_some());
+    assert!(read_track(&out, "track-01-ch1.wav").len() > 4800);
+}

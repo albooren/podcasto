@@ -26,6 +26,10 @@ pub enum RecorderError {
         rate: u32,
         supported: String,
     },
+    #[error(
+        "microphone access is denied for this app; allow it in System Settings → Privacy & Security → Microphone (for the CLI: your terminal app)"
+    )]
+    MicAccessDenied,
     #[error("audio device error: {0}")]
     Audio(String),
     #[error("session manifest error: {0}")]
