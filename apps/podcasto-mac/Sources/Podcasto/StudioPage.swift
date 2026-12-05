@@ -82,20 +82,16 @@ private struct CameraTiles: View {
     var body: some View {
         if model.studioPreviewHidden {
             // Same place and size as the picture, so the layout does not jump.
-            VStack(spacing: 6) {
-                Image(systemName: "video.slash").font(.system(size: 18))
-                Text(model.isRecording ? "Önizleme kapalı · görüntü kaydediliyor" : "Kamera kapalı")
-                    .font(.system(size: 12))
+            placeholder(systemImage: "video.slash",
+                        text: model.isRecording ? "Önizleme kapalı · görüntü kaydediliyor" : "Kamera kapalı")
+                .overlay(alignment: .topTrailing) {
+                    cornerButton(systemImage: "eye", help: "Önizlemeyi aç") { model.studioPreviewHidden = false }
+                }
+        } else if model.cameraTiles.isEmpty {
+            // The camera is opening (or no camera records this take): keep the place.
+            if !model.isRecording {
+                placeholder(systemImage: "video", text: "Kamera açılıyor…")
             }
-            .foregroundStyle(Theme.muted)
-            .frame(maxWidth: .infinity)
-            .frame(height: 158)
-            .background(.black)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(alignment: .topTrailing) {
-                cornerButton(systemImage: "eye", help: "Önizlemeyi aç") { model.studioPreviewHidden = false }
-            }
-            .accessibilityElement(children: .contain)
         } else {
             VStack(spacing: 8) {
                 ForEach(model.cameraTiles) { tile in
@@ -103,14 +99,25 @@ private struct CameraTiles: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if !model.cameraTiles.isEmpty {
-                    cornerButton(systemImage: "eye.slash",
-                                 help: model.isRecording ? "Önizlemeyi kapat (görüntü kaydı sürer)" : "Kamerayı kapat") {
-                        model.studioPreviewHidden = true
-                    }
+                cornerButton(systemImage: "eye.slash",
+                             help: model.isRecording ? "Önizlemeyi kapat (görüntü kaydı sürer)" : "Kamerayı kapat") {
+                    model.studioPreviewHidden = true
                 }
             }
         }
+    }
+
+    private func placeholder(systemImage: String, text: String) -> some View {
+        VStack(spacing: 6) {
+            Image(systemName: systemImage).font(.system(size: 18))
+            Text(text).font(.system(size: 12))
+        }
+        .foregroundStyle(Theme.muted)
+        .frame(maxWidth: .infinity)
+        .frame(height: 158)
+        .background(.black)
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+        .accessibilityElement(children: .contain)
     }
 
     private func cornerButton(systemImage: String, help: String, action: @escaping () -> Void) -> some View {
