@@ -1,0 +1,645 @@
+//! The room on the host's Mac: admits guests, relays live audio, runs the recording.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use quinn::{Connection, VarInt};
+use serde::Serialize;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+use crate::invite::Invite;
+use crate::proto::{self, ControlMsg, MAX_AUDIO_PAYLOAD, ParticipantInfo};
+use crate::tls::RoomCert;
+use crate::{RoomError, now_ns, push_audio, runtime};
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_NAME_CHARS: usize = 60;
+/// Participant id of the host itself in audio datagrams.
+pub const HOST_ID: u32 = 0;
+
+pub struct HostConfig {
+    pub bind: SocketAddr,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum HostEvent {
+    GuestWaiting {
+        participant_id: u32,
+        name: String,
+    },
+    GuestAdmitted {
+        participant_id: u32,
+    },
+    /// Left the room for good: rejected, removed, or disconnected while waiting.
+    GuestLeft {
+        participant_id: u32,
+    },
+    /// An admitted guest lost the connection; they keep recording and come back.
+    GuestDisconnected {
+        participant_id: u32,
+    },
+    GuestReconnected {
+        participant_id: u32,
+    },
+    GuestMuted {
+        participant_id: u32,
+        muted: bool,
+    },
+    GuestStatus {
+        participant_id: u32,
+        session_id: String,
+        elapsed_frames: u64,
+        dropped_frames: u64,
+        failure: Option<String>,
+        state: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PState {
+    Waiting,
+    Admitted,
+    Disconnected,
+}
+
+impl PState {
+    fn as_str(self) -> &'static str {
+        match self {
+            PState::Waiting => "waiting",
+            PState::Admitted => "admitted",
+            PState::Disconnected => "disconnected",
+        }
+    }
+}
+
+struct Participant {
+    name: String,
+    state: PState,
+    muted: bool,
+    conn: Option<Connection>,
+    tx: Option<UnboundedSender<ControlMsg>>,
+}
+
+impl Participant {
+    fn send(&self, msg: ControlMsg) {
+        if let Some(tx) = &self.tx {
+            // A closed channel means the connection is going away; reconnect catches up.
+            let _ = tx.send(msg);
+        }
+    }
+
+    fn is_conn(&self, conn: &Connection) -> bool {
+        self.conn
+            .as_ref()
+            .is_some_and(|c| c.stable_id() == conn.stable_id())
+    }
+}
+
+#[derive(Clone)]
+struct Recording {
+    session_id: String,
+    host_start_ns: u64,
+}
+
+#[derive(Default)]
+struct State {
+    participants: BTreeMap<u32, Participant>,
+    next_pid: u32,
+    recording: Option<Recording>,
+    last_stopped: Option<String>,
+    events: Vec<HostEvent>,
+    audio: VecDeque<(u32, u32, Vec<u8>)>,
+}
+
+impl State {
+    fn list(&self) -> Vec<ParticipantInfo> {
+        self.participants
+            .iter()
+            .map(|(id, p)| ParticipantInfo {
+                participant_id: *id,
+                name: p.name.clone(),
+                state: p.state.as_str().to_string(),
+                muted: p.muted,
+            })
+            .collect()
+    }
+
+    fn broadcast_participants(&self) {
+        let list = self.list();
+        for p in self
+            .participants
+            .values()
+            .filter(|p| p.state == PState::Admitted)
+        {
+            p.send(ControlMsg::Participants { list: list.clone() });
+        }
+    }
+}
+
+struct Shared {
+    room_id: String,
+    token: String,
+    title: String,
+    state: Mutex<State>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// A running room. Dropping it closes every connection.
+pub struct RoomHost {
+    rt: Option<tokio::runtime::Runtime>,
+    endpoint: quinn::Endpoint,
+    shared: Arc<Shared>,
+    fingerprint: [u8; 32],
+    local_addr: SocketAddr,
+}
+
+fn random_id(len: usize) -> String {
+    use rand::Rng;
+    const ALPHABET: &[u8] = b"abcdefghijkmnpqrstuvwxyz23456789";
+    let mut rng = rand::rng();
+    (0..len)
+        .map(|_| ALPHABET[rng.random_range(0..ALPHABET.len())] as char)
+        .collect()
+}
+
+impl RoomHost {
+    pub fn start(cfg: HostConfig) -> Result<RoomHost, RoomError> {
+        let cert = RoomCert::generate()?;
+        let rt = runtime()?;
+        let endpoint = {
+            let _guard = rt.enter();
+            quinn::Endpoint::server(cert.server_config()?, cfg.bind)?
+        };
+        let local_addr = endpoint.local_addr()?;
+        let shared = Arc::new(Shared {
+            room_id: random_id(10),
+            token: random_id(24),
+            title: cfg.title,
+            state: Mutex::new(State {
+                next_pid: 1,
+                ..State::default()
+            }),
+        });
+        let accept_ep = endpoint.clone();
+        let accept_shared = Arc::clone(&shared);
+        rt.spawn(async move {
+            while let Some(incoming) = accept_ep.accept().await {
+                let shared = Arc::clone(&accept_shared);
+                tokio::spawn(async move {
+                    if let Ok(conn) = incoming.await {
+                        serve(shared, conn).await;
+                    }
+                });
+            }
+        });
+        Ok(RoomHost {
+            rt: Some(rt),
+            endpoint,
+            shared,
+            fingerprint: cert.fingerprint,
+            local_addr,
+        })
+    }
+
+    pub fn local_addr(&self) -> SocketAddr {
+        self.local_addr
+    }
+
+    pub fn room_id(&self) -> &str {
+        &self.shared.room_id
+    }
+
+    /// The link to send to guests; `addrs` are `host:port` strings to try in order.
+    pub fn invite(&self, addrs: Vec<String>) -> Invite {
+        Invite {
+            addrs,
+            room_id: self.shared.room_id.clone(),
+            token: self.shared.token.clone(),
+            fingerprint: self.fingerprint,
+            title: self.shared.title.clone(),
+        }
+    }
+
+    pub fn participants(&self) -> Vec<ParticipantInfo> {
+        self.shared.lock().list()
+    }
+
+    pub fn admit(&self, pid: u32) {
+        let mut st = self.shared.lock();
+        let recording = st.recording.clone();
+        let Some(p) = st.participants.get_mut(&pid) else {
+            return;
+        };
+        if p.state != PState::Waiting {
+            return;
+        }
+        p.state = PState::Admitted;
+        p.send(ControlMsg::Admitted);
+        if let Some(r) = recording {
+            p.send(self.start_msg(&r));
+        }
+        st.events.push(HostEvent::GuestAdmitted {
+            participant_id: pid,
+        });
+        st.broadcast_participants();
+    }
+
+    pub fn reject(&self, pid: u32) {
+        self.drop_participant(
+            pid,
+            ControlMsg::Rejected {
+                reason: "Host katılımınızı onaylamadı.".into(),
+            },
+        );
+    }
+
+    /// Takes the guest out of the room. Their local files stay on their Mac.
+    pub fn remove(&self, pid: u32) {
+        self.drop_participant(pid, ControlMsg::Removed);
+    }
+
+    fn drop_participant(&self, pid: u32, msg: ControlMsg) {
+        let mut st = self.shared.lock();
+        let Some(p) = st.participants.remove(&pid) else {
+            return;
+        };
+        p.send(msg);
+        if let (Some(conn), Some(rt)) = (p.conn, &self.rt) {
+            // Give the last control frame time to leave before closing.
+            rt.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                conn.close(VarInt::from_u32(0), b"removed");
+            });
+        }
+        st.events.push(HostEvent::GuestLeft {
+            participant_id: pid,
+        });
+        st.broadcast_participants();
+    }
+
+    /// Mutes the guest's live audio. Only the guest can unmute.
+    pub fn mute(&self, pid: u32) {
+        let mut st = self.shared.lock();
+        let Some(p) = st.participants.get_mut(&pid) else {
+            return;
+        };
+        if p.muted {
+            return;
+        }
+        p.muted = true;
+        p.send(ControlMsg::Mute);
+        st.events.push(HostEvent::GuestMuted {
+            participant_id: pid,
+            muted: true,
+        });
+        st.broadcast_participants();
+    }
+
+    fn start_msg(&self, r: &Recording) -> ControlMsg {
+        ControlMsg::StartRecording {
+            session_id: r.session_id.clone(),
+            title: self.shared.title.clone(),
+            host_start_ns: r.host_start_ns,
+        }
+    }
+
+    /// Every admitted guest starts recording locally (and guests admitted later, too).
+    pub fn start_recording(&self, session_id: &str, host_start_ns: u64) {
+        let mut st = self.shared.lock();
+        let r = Recording {
+            session_id: session_id.to_string(),
+            host_start_ns,
+        };
+        for p in st
+            .participants
+            .values()
+            .filter(|p| p.state == PState::Admitted)
+        {
+            p.send(self.start_msg(&r));
+        }
+        st.recording = Some(r);
+    }
+
+    pub fn stop_recording(&self) {
+        let mut st = self.shared.lock();
+        let Some(r) = st.recording.take() else { return };
+        for p in st
+            .participants
+            .values()
+            .filter(|p| p.state == PState::Admitted)
+        {
+            p.send(ControlMsg::StopRecording {
+                session_id: r.session_id.clone(),
+            });
+        }
+        st.last_stopped = Some(r.session_id);
+    }
+
+    pub fn marker(&self, label: &str) {
+        let st = self.shared.lock();
+        for p in st
+            .participants
+            .values()
+            .filter(|p| p.state == PState::Admitted)
+        {
+            p.send(ControlMsg::Marker {
+                label: label.to_string(),
+            });
+        }
+    }
+
+    /// Sends the host's own Opus packet to every admitted guest.
+    pub fn send_audio(&self, seq: u32, payload: &[u8]) {
+        if payload.len() > MAX_AUDIO_PAYLOAD {
+            return;
+        }
+        let datagram = proto::encode_datagram(HOST_ID, seq, payload);
+        let st = self.shared.lock();
+        for p in st
+            .participants
+            .values()
+            .filter(|p| p.state == PState::Admitted)
+        {
+            if let Some(conn) = &p.conn {
+                let _ = conn.send_datagram(datagram.clone());
+            }
+        }
+    }
+
+    pub fn poll_events(&self) -> Vec<HostEvent> {
+        std::mem::take(&mut self.shared.lock().events)
+    }
+
+    /// Next guest packet: `(participant_id, seq, opus)`.
+    pub fn recv_audio(&self) -> Option<(u32, u32, Vec<u8>)> {
+        self.shared.lock().audio.pop_front()
+    }
+}
+
+impl Drop for RoomHost {
+    fn drop(&mut self) {
+        self.endpoint
+            .close(VarInt::from_u32(0), b"host closed the room");
+        if let Some(rt) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+fn clean_name(name: &str) -> String {
+    let name: String = name
+        .trim()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MAX_NAME_CHARS)
+        .collect();
+    if name.is_empty() {
+        "Konuk".to_string()
+    } else {
+        name
+    }
+}
+
+/// Registers a new or returning guest; returns its id and the messages to send first.
+fn register(
+    shared: &Shared,
+    asked: Option<u32>,
+    name: &str,
+    conn: &Connection,
+    tx: &UnboundedSender<ControlMsg>,
+) -> u32 {
+    let mut st = shared.lock();
+    let recording = st.recording.clone();
+    let last_stopped = st.last_stopped.clone();
+    if let Some(pid) = asked
+        && let Some(p) = st.participants.get_mut(&pid)
+    {
+        let was = p.state;
+        p.conn = Some(conn.clone());
+        p.tx = Some(tx.clone());
+        p.state = if was == PState::Waiting {
+            PState::Waiting
+        } else {
+            PState::Admitted
+        };
+        p.send(ControlMsg::Welcome {
+            participant_id: pid,
+            state: p.state.as_str().into(),
+        });
+        if p.state == PState::Admitted {
+            if p.muted {
+                p.send(ControlMsg::Mute);
+            }
+            match (&recording, &last_stopped) {
+                (Some(r), _) => p.send(ControlMsg::StartRecording {
+                    session_id: r.session_id.clone(),
+                    title: shared.title.clone(),
+                    host_start_ns: r.host_start_ns,
+                }),
+                (None, Some(last)) => p.send(ControlMsg::StopRecording {
+                    session_id: last.clone(),
+                }),
+                (None, None) => {}
+            }
+            st.events.push(HostEvent::GuestReconnected {
+                participant_id: pid,
+            });
+            st.broadcast_participants();
+        }
+        return pid;
+    }
+    let pid = st.next_pid;
+    st.next_pid += 1;
+    let p = Participant {
+        name: clean_name(name),
+        state: PState::Waiting,
+        muted: false,
+        conn: Some(conn.clone()),
+        tx: Some(tx.clone()),
+    };
+    p.send(ControlMsg::Welcome {
+        participant_id: pid,
+        state: "waiting".into(),
+    });
+    st.events.push(HostEvent::GuestWaiting {
+        participant_id: pid,
+        name: p.name.clone(),
+    });
+    st.participants.insert(pid, p);
+    pid
+}
+
+async fn serve(shared: Arc<Shared>, conn: Connection) {
+    let Ok(Ok((mut send, mut recv))) = tokio::time::timeout(HELLO_TIMEOUT, conn.accept_bi()).await
+    else {
+        conn.close(VarInt::from_u32(1), b"no control stream");
+        return;
+    };
+    let hello = tokio::time::timeout(HELLO_TIMEOUT, proto::read_frame(&mut recv)).await;
+    let Ok(Ok(ControlMsg::Hello {
+        room_id,
+        token,
+        participant_id,
+        name,
+    })) = hello
+    else {
+        conn.close(VarInt::from_u32(1), b"bad hello");
+        return;
+    };
+    if room_id != shared.room_id || token != shared.token {
+        let reason =
+            "Davet geçersiz ya da bu oda kapandı. Host'tan yeni bir davet isteyin.".to_string();
+        let _ = proto::write_frame(&mut send, &ControlMsg::Rejected { reason }).await;
+        let _ = send.finish();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        conn.close(VarInt::from_u32(2), b"rejected");
+        return;
+    }
+    let (tx, mut rx) = unbounded_channel::<ControlMsg>();
+    let pid = register(&shared, participant_id, &name, &conn, &tx);
+
+    tokio::spawn(async move {
+        while let Some(msg) = rx.recv().await {
+            if proto::write_frame(&mut send, &msg).await.is_err() {
+                break;
+            }
+        }
+    });
+    {
+        let shared = Arc::clone(&shared);
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            while let Ok(d) = conn.read_datagram().await {
+                relay(&shared, pid, &conn, &d);
+            }
+        });
+    }
+    loop {
+        match proto::read_frame(&mut recv).await {
+            Ok(msg) => handle(&shared, pid, &conn, &tx, msg),
+            Err(proto::FrameError::Io(_)) => break,
+            Err(_) => {
+                // Malformed or oversized: this client is broken, the room is not.
+                conn.close(VarInt::from_u32(3), b"protocol error");
+                break;
+            }
+        }
+    }
+    disconnected(&shared, pid, &conn);
+}
+
+fn handle(
+    shared: &Shared,
+    pid: u32,
+    conn: &Connection,
+    tx: &UnboundedSender<ControlMsg>,
+    msg: ControlMsg,
+) {
+    match msg {
+        ControlMsg::Ping { id, t0 } => {
+            let _ = tx.send(ControlMsg::Pong {
+                id,
+                t0,
+                t1: now_ns(),
+            });
+        }
+        ControlMsg::SetMuted { muted } => {
+            let mut st = shared.lock();
+            let Some(p) = st.participants.get_mut(&pid).filter(|p| p.is_conn(conn)) else {
+                return;
+            };
+            if p.muted != muted {
+                p.muted = muted;
+                st.events.push(HostEvent::GuestMuted {
+                    participant_id: pid,
+                    muted,
+                });
+                st.broadcast_participants();
+            }
+        }
+        ControlMsg::RecordingStatus {
+            session_id,
+            elapsed_frames,
+            dropped_frames,
+            failure,
+            state,
+        } => {
+            let mut st = shared.lock();
+            if st.participants.get(&pid).is_some_and(|p| p.is_conn(conn)) {
+                st.events.push(HostEvent::GuestStatus {
+                    participant_id: pid,
+                    session_id,
+                    elapsed_frames,
+                    dropped_frames,
+                    failure,
+                    state,
+                });
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Forwards an admitted, unmuted guest's packet to everyone else and to the host app.
+fn relay(shared: &Shared, pid: u32, conn: &Connection, d: &[u8]) {
+    let Some((_, seq, payload)) = proto::decode_datagram(d) else {
+        return;
+    };
+    if payload.len() > MAX_AUDIO_PAYLOAD {
+        return;
+    }
+    let mut st = shared.lock();
+    let allowed = st
+        .participants
+        .get(&pid)
+        .is_some_and(|p| p.state == PState::Admitted && !p.muted && p.is_conn(conn));
+    if !allowed {
+        return;
+    }
+    let out = proto::encode_datagram(pid, seq, payload);
+    for (other, p) in &st.participants {
+        if *other != pid
+            && p.state == PState::Admitted
+            && let Some(c) = &p.conn
+        {
+            let _ = c.send_datagram(out.clone());
+        }
+    }
+    push_audio(&mut st.audio, (pid, seq, payload.to_vec()));
+}
+
+fn disconnected(shared: &Shared, pid: u32, conn: &Connection) {
+    let mut st = shared.lock();
+    let Some(p) = st.participants.get_mut(&pid) else {
+        return;
+    };
+    if !p.is_conn(conn) {
+        return; // A newer connection replaced this one.
+    }
+    match p.state {
+        PState::Waiting => {
+            st.participants.remove(&pid);
+            st.events.push(HostEvent::GuestLeft {
+                participant_id: pid,
+            });
+        }
+        PState::Admitted | PState::Disconnected => {
+            p.state = PState::Disconnected;
+            p.conn = None;
+            p.tx = None;
+            st.events.push(HostEvent::GuestDisconnected {
+                participant_id: pid,
+            });
+        }
+    }
+    st.broadcast_participants();
+}

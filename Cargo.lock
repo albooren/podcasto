@@ -1231,6 +1231,7 @@ dependencies = [
  "quinn",
  "rand 0.9.5",
  "rcgen",
+ "recorder",
  "rustls",
  "serde",
  "serde_json",
