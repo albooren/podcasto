@@ -30,6 +30,19 @@
 	<true/>
 	<key>NSHumanReadableCopyright</key>
 	<string>Podcasto contributors · MIT OR Apache-2.0</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Podcasto, konukların oturuma bu Mac üzerinden bağlanabilmesi için yerel ağı kullanır.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.alperenkisi.podcasto.invite</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>podcasto</string>
+			</array>
+		</dict>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Podcasto, mikrofonunuzun veya ses kartınızın her kanalını ayrı bir dosyaya kaydeder.</string>
 </dict>

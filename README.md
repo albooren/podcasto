@@ -25,6 +25,7 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 - [Gereksinimler](#gereksinimler)
 - [Kurulum](#kurulum)
 - [Stüdyo uygulaması](#stüdyo-uygulaması)
+- [Uzak katılım](#uzak-katılım)
 - [Hızlı başlangıç (CLI)](#hızlı-başlangıç-cli)
 - [Komutlar](#komutlar)
 - [Oturum klasörü](#oturum-klasörü)
@@ -120,6 +121,47 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 - **Yarım kalan kayıtlar:** Uygulama ya da Mac kayıt sırasında kapanırsa, sonraki açılışta bu kayıtlar listelenir ve **Onar** ile kurtarılır (`podcasto repair` ile aynı işlem).
 - **Çıkış:** Kayıt sürerken çıkmak onay ister ve kaydı düzgün kapatır. Pencereyi kapatmak kaydı durdurmaz.
 - **Mikrofonsuz deneme:** `PODCASTO_SYNTHETIC=2 /Applications/Podcasto.app/Contents/MacOS/Podcasto` iki kanallı test sesiyle açar.
+
+## Uzak katılım
+
+Uzaktaki konuklar oturuma **yalnızca Podcasto uygulamasıyla** katılır (tarayıcıdan katılım yok). Her kişi kendi Mac'inde kendi sesini kaydeder; canlı bağlantı yalnızca konuşmak ve oturumu yönetmek içindir. **Bağlantı kopsa da kayıt durmaz.**
+
+**Host:**
+
+1. Stüdyoda **Konuklar → Oda aç**. Oda bir davet bağlantısı üretir (`podcasto://join?…`); **Kopyala** ile konuklara gönderin.
+2. Bağlantıdaki adres varsayılan olarak bu Mac'in yerel ağ adresidir. Konuk başka bir ağdaysa adres alanına Tailscale adresinizi ya da yönlendirdiğiniz genel `ip:port` değerini yazıp **Uygula**'ya basın.
+3. Bağlanan konuk **Beklemede** görünür. **Kabul** edilmeden ne duyar ne duyulur; **Reddet** onu geri çevirir.
+4. **Kaydı başlat** kabul edilmiş tüm konuklarda yerel kaydı da başlatır, durdurmak hepsini durdurur, **⌘M** işaretleri konukların kaydına da yazılır.
+5. Her konuğun durumu canlı görünür: *Bağlı*, *Kayıtta · süre*, *Kayıt bitti*, *Kayıt sorunu*, *Bağlantı koptu · son sinyal ss:dd:sn*.
+6. **Sustur** konuğun canlı sesini kapatır; sesi yalnızca konuk kendisi açabilir. **Çıkar** konuğu oturumdan çıkarır; konuğun kayıtları kendi Mac'inde kalır.
+
+**Konuk:**
+
+1. Bağlantıya tıklayın ya da **Dosya → Davete katıl… (⌘J)** penceresine yapıştırın.
+2. Adınızı yazın, kayıt mikrofonunu seçin, seviye çubuğundan sesinizi kontrol edin, kulaklık takın.
+3. Onay kutusunu işaretleyin: *"Sesin bu cihazda kaydedilir ve oturum sonunda host'a gönderilir."* İşaretlenmeden katılınamaz.
+4. Host kabul edince görüşme başlar. Host kaydı başlatınca kayıt bu Mac'te `<tarih saat> <bölüm adı> (konuk)/` klasörüne yazılır.
+5. Bağlantı koparsa kayıt sürer ve uygulama kendiliğinden yeniden bağlanır (0,5 sn'den 10 sn'ye kadar artan aralıklarla). Host bu arada kaydı durdurduysa, yeniden bağlanınca konuğun kaydı da durur.
+
+**Nasıl çalışıyor:**
+
+- **Ağ:** QUIC (quinn). Her oda kendi kendine imzalı bir sertifika üretir; sertifikanın SHA-256 parmak izi ve gizli bir anahtar davet bağlantısındadır. Konuk yalnızca o sertifikaya bağlanır, anahtarı bilmeyen içeri giremez.
+- **Canlı ses:** Opus, 48 kHz mono, 20 ms paketler (yaklaşık 48 kbit/s), QUIC datagramlarıyla. Yankı engelleme macOS'un ses işlemesiyle (voice processing). Host paketleri karıştırmadan diğer katılımcılara iletir; her alıcı gönderen başına 60 ms'lik bir titreşim (jitter) tamponu tutar.
+- **Senkron verisi:** Konuk ile host saat farkını ping/pong ile ölçer (en düşük gidiş-dönüş süreli örnek). Konuğun `session.json` dosyasına bir `remote` bölümü yazılır:
+
+```json
+"remote": {
+  "room_id": "3f9c…",
+  "participant_id": 1,
+  "host_start_ns": 81234567890123,
+  "clock_offset_ns": -1532000,
+  "clock_rtt_ns": 2100000
+}
+```
+
+Birleştirme aşaması (yol haritası) konuk kayıtlarını bu değerlerle host'un zaman çizgisine yerleştirecek.
+
+- **Canlı ses aygıtı:** Görüşme sistemin varsayılan giriş ve çıkışını kullanır. Stüdyoda seçilen aygıt yalnızca yerel kayda uygulanır.
 
 ## Hızlı başlangıç (CLI)
 
@@ -312,10 +354,20 @@ crates/recorder/              kayıt kütüphanesi
   tests/pipeline.rs           motor uçtan uca testleri
   src/disk.rs                 boş disk alanı, kalan kayıt süresi
   src/sessions.rs             oturum klasörü adları, oturum taraması
+crates/room/                  uzak katılım: QUIC oda (host) ve bağlantı (konuk)
+  src/proto.rs                denetim mesajları, ses datagramları
+  src/invite.rs               davet bağlantısı
+  src/clock.rs                saat farkı tahmini
+  src/tls.rs                  oda sertifikası, parmak iziyle sabitleme
+  src/host.rs                 RoomHost: kabul, iletme, kayıt komutları
+  src/guest.rs                RoomGuest: bağlantı, yeniden bağlanma
+  src/net.rs                  bu Mac'in ağ adresleri
 crates/podcasto-ffi/          uygulama için C arayüzü (JSON), include/podcasto.h
+  src/room.rs                 oda tutamaçları, konuğun komutla başlayan yerel kaydı
 apps/podcasto-mac/            Podcasto.app (SwiftPM, macOS 14+)
   Sources/CPodcasto/          C modülü: başlık dosyası, Rust kütüphanesine bağlantı
-  Sources/PodcastoKit/        FFI sarmalayıcı, modeller, StudioModel, seviye göstergesi
+  Sources/PodcastoKit/        FFI sarmalayıcı, modeller, StudioModel, seviye göstergesi,
+                              RoomModel / JoinModel, canlı ses (Opus, jitter tamponu)
   Sources/Podcasto/           SwiftUI pencereleri
   Resources/Info.plist        uygulama Info.plist'i
 apps/podcasto-cli/            `podcasto` komut satırı aracı
@@ -381,7 +433,7 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 ## Bilinen sınırlar
 
 - **Elektrik kesintisi:** Ses verisi her checkpoint'te diske zorlanmaz (`fsync` yok). İşletim sisteminin henüz diske yazmadığı kısım kaybolabilir.
-- **Uyku:** Kayıt sırasında Mac'in uykuya geçmesi engellenmiyor.
+- **Uyku:** Kayıt sırasında boşta uyku engellenir, ama kapağı kapatmak Mac'i yine uyutur.
 - **Disk alanı:** Uygulama kalan süreyi gösterir ve 30 dakikanın altında uyarır, ama disk dolmadan kaydı durdurmaz; disk dolarsa kayıt bir yazma hatasıyla durur.
 - **Uygulama dili:** Arayüz Türkçe, ama kayıt motorunun hata mesajları İngilizce.
 - **Uygulama arayüz testleri:** Görünüm katmanı otomatik test edilmiyor; mantık `StudioModel` testleriyle kapsanıyor.
@@ -390,12 +442,15 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 - **Örnekleme hızı:** 48 kHz'de açılan cihazın sistem genelindeki ayarının değişip değişmediği doğrulanmadı.
 - **İzin reddi yolu:** Mikrofon izni *reddedilmiş* durumdaki engelleme yalnızca birim testleriyle doğrulandı, gerçek sistemde denenmedi.
 - **Dosya kilidi:** Kilit yalnızca `repair`'e karşı korur. Başka programlar kayıt sürerken dosyalara yazabilir.
+- **Uzak katılım ağı:** NAT geçişi ve aracı sunucu yok. Konuk host'un UDP portuna doğrudan bağlanır: aynı ağda, Tailscale gibi bir VPN üzerinden ya da yönlendirilmiş bir portla. macOS güvenlik duvarı ilk odada gelen bağlantılara izin isteyebilir.
+- **Canlı ses:** Görüşme sistemin varsayılan aygıtlarını kullanır; ses kartıyla kayıt yapan bir host, görüşme için de o kartı Sistem Ayarları'nda varsayılan yapmalıdır. Canlı ses motoru otomatik test edilmiyor (codec, tampon ve karıştırma test ediliyor); uçtan uca ağ akışı Rust testleriyle doğrulanıyor.
+- **Konuk işaretleri:** Host'un işaretleri konuk kaydına eklendiği anda yazılır; sonradan yazılan not konuğa gitmez.
 
 ## Yol haritası
 
 Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/ux-tasarim.html) dosyasında. Bu depodaki kayıt çekirdeği ilk adım. Sıradaki büyük parçalar:
 
-1. **Uzak katılım (native uygulama):** Host'un Mac'i sunucu olur. Konuklar davet bağlantısıyla uygulamadan katılır, sesli ve isteğe bağlı 4K görüntülü. Canlı görüşme ile yerel kayıt ayrı tutulur.
+1. **Uzak katılım (native uygulama):** Sesli katılım hazır, bkz. [Uzak katılım](#uzak-katılım). Görüntü (4K) video aşamasıyla gelecek.
 2. **Ses ve görüntü için ayrı onay:** Katılımcı, görüntüsünün kaydedilmesini istemeden görüntülü görüşebilir.
 3. **Host denetimleri:**
    - Herkesi sustur; kayıttan veya kurgudan çıkar.
@@ -403,7 +458,7 @@ Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/u
 4. **Arka planda aktarım:** Yerel kayıtlar oturum sırasında parça parça host'a yüklenir (QUIC).
 5. **Birleştirme:** Saat senkronu, çapraz korelasyon ve sürüklenme (drift) düzeltmesiyle tüm kayıtlar aynı zaman çizgisine hizalanır, ardından teslim paketi oluşturulur.
 6. **Aynı oda kurulumları:** Tek bir ses kartı, birden fazla kamera (yakın planlar ve genel plan), otomatik kamera geçişi.
-7. **Masaüstü arayüzü:** Host stüdyosunun yerel kayıt kısmı hazır (Podcasto.app). Konuk ekranı ve bekleme odası uzak katılımla gelecek.
+7. **Masaüstü arayüzü:** Host stüdyosu, konuk paneli ve konuğun bekleme odası hazır (Podcasto.app).
 
 ## Katkı
 
