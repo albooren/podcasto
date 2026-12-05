@@ -46,10 +46,7 @@ struct GuestsPanel: View {
                 Text("Uzaktaki konuklar Podcasto ile katılır; her biri kendi Mac'inde kaydeder.")
                     .foregroundStyle(Theme.muted).font(.system(size: 12))
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Oda aç") {
-                    room.open(title: studio.title.trimmingCharacters(in: .whitespacesAndNewlines))
-                    if room.isOpen { studio.room = room }
-                }
+                Button("Oda aç") { room.openRoom(for: studio) }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -62,10 +59,7 @@ struct GuestsPanel: View {
         }
     }
 
-    private func closeRoom() {
-        studio.room = nil
-        room.close()
-    }
+    private func closeRoom() { room.closeRoom(for: studio) }
 
     private var invite: some View {
         VStack(alignment: .leading, spacing: 6) {

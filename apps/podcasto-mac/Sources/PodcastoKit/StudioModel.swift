@@ -438,8 +438,11 @@ public final class StudioModel: ObservableObject {
     }
 
     /// False when every camera is left out: the take is audio-only.
-    private var takeRecordsVideo: Bool {
-        layout.usesCameras(labels: labels) ? !recordedCameras.isEmpty : isCameraRecorded("single")
+    public var takeRecordsVideo: Bool { recordedCameraCount > 0 }
+
+    /// How many cameras the next take records (video quality aside).
+    public var recordedCameraCount: Int {
+        layout.usesCameras(labels: labels) ? recordedCameras.count : (isCameraRecorded("single") ? 1 : 0)
     }
 
     /// "Görüntüyü aç" on the studio page: video at 1080p unless a quality is already chosen.

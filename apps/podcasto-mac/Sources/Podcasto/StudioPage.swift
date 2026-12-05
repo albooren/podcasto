@@ -29,27 +29,38 @@ struct StudioPage: View {
                     MergePanel(merge: merge, dir: URL(fileURLWithPath: summary.dir, isDirectory: true),
                                pendingNames: room.pendingTransferNames)
                 }
-                HStack(alignment: .top, spacing: 14) {
-                    ChannelsPanel(model: model)
-                        .frame(maxWidth: .infinity)
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        LocalChannels(model: model)
+                        if room.isOpen {
+                            GuestStrips(room: room, compact: model.labels.count + room.guests.count > 5)
+                        }
+                        if model.isRecording {
+                            HistoryCard(model: model)
+                        } else if case .finished = model.phase {
+                            EmptyView()
+                        } else {
+                            ReadyChecklist(model: model, room: room)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                     VStack(spacing: 14) {
+                        InviteCard(room: room, studio: model, nav: nav)
                         if model.videoPreset != .off || model.isRecording {
                             CameraTiles(model: model)
                         } else {
                             VideoOffPanel(model: model)
                         }
-                        if room.isOpen {
-                            GuestSummary(room: room) { nav.page = .invite }
-                        }
-                        HealthPanel(model: model)
                         if model.isRecording || !model.markers.isEmpty {
                             MarkersPanel(model: model)
                         }
+                        HealthPanel(model: model)
                     }
-                    .frame(width: 280)
+                    .frame(width: 340)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
         }
     }
 }
@@ -200,25 +211,6 @@ private struct CameraTiles: View {
         .clipShape(RoundedRectangle(cornerRadius: 8))
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Kamera: \(tile.title)\(tile.problem.map { ", \($0)" } ?? "")")
-    }
-}
-
-/// The open room in one line on the studio page; the controls are on the guests page.
-private struct GuestSummary: View {
-    @ObservedObject var room: RoomModel
-    let open: () -> Void
-
-    var body: some View {
-        let waiting = room.guests.filter { $0.badge == .waiting }.count
-        let inRoom = room.guests.count - waiting
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "Konuklar")
-            Text(waiting > 0 ? "\(inRoom) konuk odada · \(waiting) bekliyor" : "\(inRoom) konuk odada")
-                .foregroundStyle(waiting > 0 ? Theme.warn : Theme.text)
-            Button("Konukları yönet", action: open).buttonStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panel()
     }
 }
 
