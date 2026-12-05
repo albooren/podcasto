@@ -222,86 +222,6 @@ private struct GuestSummary: View {
     }
 }
 
-struct HeaderBar: View {
-    @ObservedObject var model: StudioModel
-    @State private var showLayout = false
-
-    var body: some View {
-        HStack(spacing: 14) {
-            TextField("Bölüm adı", text: $model.title)
-                .textFieldStyle(.plain)
-                .font(.system(size: 17, weight: .semibold))
-                .disabled(model.isRecording)
-                .frame(minWidth: 160)
-            Spacer()
-            Text(model.elapsed)
-                .font(.system(size: 22, weight: .medium, design: .monospaced))
-                .foregroundStyle(model.isRecording ? Theme.text : Theme.muted)
-                .accessibilityLabel("Geçen süre \(model.elapsed)")
-            Tally(model: model)
-            if !model.isRecording {
-                Button {
-                    showLayout = true
-                } label: {
-                    Label("Stüdyo düzeni", systemImage: "rectangle.3.group")
-                }
-                .buttonStyle(.header)
-                .help("Kişiler, kameralar ve genel plan")
-                .sheet(isPresented: $showLayout) {
-                    StudioLayoutView(model: model) { showLayout = false }
-                }
-            }
-            if model.isRecording {
-                Button {
-                    model.addMarker()
-                } label: {
-                    Label("İşaret", systemImage: "bookmark.fill")
-                }
-                .buttonStyle(.header)
-                .help("İşaret ekle (⌘M)")
-                HoldToStopButton { model.stop() }
-            } else if case .finished = model.phase {
-                Button("Yeni kayıt") { model.newRecording() }
-                    .buttonStyle(.header)
-            } else {
-                Button {
-                    model.start(now: Date())
-                } label: {
-                    Label("Kaydı başlat", systemImage: "record.circle")
-                }
-                .buttonStyle(RecordButtonStyle())
-                .disabled(model.channelCount == 0)
-                .keyboardShortcut("r", modifiers: .command)
-            }
-        }
-        .frame(height: ControlSize.header)
-        .padding(.horizontal, 16)
-        .padding(.top, 30)
-        .padding(.bottom, 12)
-        .background(Theme.panel)
-    }
-}
-
-/// The broadcast tally light: red only while recording.
-private struct Tally: View {
-    @ObservedObject var model: StudioModel
-
-    var body: some View {
-        let channels = model.meters.count
-        HStack(spacing: 6) {
-            Circle()
-                .fill(model.isRecording ? Theme.record : Theme.track)
-                .frame(width: 10, height: 10)
-            Text(model.isRecording ? "Kayıtta · \(channels) kanal" : "Kayıtta değil")
-                .font(.system(size: 12, weight: .semibold))
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .background(model.isRecording ? Theme.record.opacity(0.18) : Theme.control, in: Capsule())
-        .foregroundStyle(model.isRecording ? Color(hex: 0xFF7275) : Theme.muted)
-    }
-}
-
 /// Stops only after being held for a full second; shows the progress while held.
 struct HoldToStopButton: View {
     let onStop: () -> Void
@@ -318,9 +238,9 @@ struct HoldToStopButton: View {
                 Circle().trim(from: 0, to: progress).stroke(.white, lineWidth: 2).rotationEffect(.degrees(-90))
                 RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 7, height: 7)
             }
-            .frame(width: 16, height: 16)
+            .frame(width: 20, height: 20)
             Text(pressing ? "Bırakmayın…" : "Durdurmak için basılı tut")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 15, weight: .bold))
         }
         .padding(.horizontal, 12)
         .frame(height: ControlSize.header)

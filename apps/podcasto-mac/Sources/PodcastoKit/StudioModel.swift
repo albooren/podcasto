@@ -280,8 +280,12 @@ public final class StudioModel: ObservableObject {
 
     // MARK: Recording
 
+    /// True while this Mac is a guest in someone else's room: that host runs the take,
+    /// so this Mac does not start one of its own.
+    @Published public var guestSessionActive = false
+
     public func start(now: Date) {
-        guard phase == .idle else { return }
+        guard phase == .idle, !guestSessionActive else { return }
         errorMessage = nil
         notice = nil
         if recordChannels.count == channelCount, channelCount > 0, !recordChannels.contains(true) {
