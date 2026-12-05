@@ -7,6 +7,8 @@ public protocol LiveAudioAPI: AnyObject {
     func stop()
     var muted: Bool { get set }
     func takeInputPeak() -> Float
+    /// Everyone else's loudest sample since the last call, by participant id.
+    func takePeerPeaks() -> [UInt32: Float]
     /// False when the call runs without echo cancellation.
     var echoCancelled: Bool { get }
 }
@@ -58,6 +60,8 @@ public struct GuestRow: Identifiable, Equatable, Sendable {
     public var transfer: Transfer?
     /// The guest's video state as they report it; nil when they never sent one.
     public var video: String? = nil
+    /// Their live audio level (0…1) as heard here.
+    public var level: Float = 0
 }
 
 /// The host's room: invite link, guests and their controls. Polled ~20 times a second.
@@ -76,6 +80,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     private let makeAudio: LiveAudioMaker
     private var room: (any HostRoomAPI)?
     private var audio: (any LiveAudioAPI)?
+    private var peerLevels = PeerLevels()
     private var statuses: [UInt32: GuestRecordingStatus] = [:]
     /// Guests in the room now (admitted); only they can still send their video.
     private var present: Set<UInt32> = []
@@ -193,7 +198,12 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
             }
             for p in participants { names[p.participantId] = p.name }
             present = Set(participants.filter { $0.state == "admitted" }.map(\.participantId))
-            guests = participants.map { row($0, now: now) }
+            peerLevels.update(audio?.takePeerPeaks() ?? [:])
+            guests = participants.map { p in
+                var r = row(p, now: now)
+                r.level = peerLevels.values[p.participantId] ?? 0
+                return r
+            }
         } catch {
             errorMessage = error.localizedDescription
         }

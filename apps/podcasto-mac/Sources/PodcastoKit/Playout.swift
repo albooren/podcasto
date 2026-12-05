@@ -22,6 +22,7 @@ public final class Playout {
     public static let forgetAfter: TimeInterval = 10
     private let target: Int
     private var senders: [UInt32: Sender] = [:]
+    private var peaks: [UInt32: Float] = [:]
 
     public init(target: Int = 3) {
         self.target = target
@@ -38,6 +39,12 @@ public final class Playout {
         senders[sender]?.lastHeard = now
     }
 
+    /// Each sender's loudest sample since the last call. Only senders that played.
+    public func takePeaks() -> [UInt32: Float] {
+        defer { peaks = [:] }
+        return peaks
+    }
+
     /// The next 20 ms of the mix.
     public func nextFrame(now: Date = Date()) -> [Float] {
         var frames: [[Float]] = []
@@ -45,7 +52,10 @@ public final class Playout {
             guard var s = senders[id] else { continue }
             switch s.buffer.pop() {
             case .buffering: break
-            case .packet(let data): frames.append(s.decoder.decode(data))
+            case .packet(let data):
+                let pcm = s.decoder.decode(data)
+                peaks[id] = max(peaks[id] ?? 0, pcm.reduce(Float(0)) { max($0, abs($1)) })
+                frames.append(pcm)
             case .lost: frames.append(s.decoder.decode(nil))
             }
             senders[id] = s
