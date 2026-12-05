@@ -19,6 +19,7 @@ public final class JoinModel: ObservableObject {
     }
 
     public static let consentText = "Sesin bu cihazda kaydedilir ve oturum sonunda host'a gönderilir."
+    public static let videoConsentText = "Görüntüm de bu cihazda kaydedilsin ve host'a gönderilsin."
 
     @Published public var link = "" {
         didSet { parseLink() }
@@ -40,6 +41,23 @@ public final class JoinModel: ObservableObject {
     /// Set when leaving was asked while a transfer is pending; the view confirms.
     @Published public var confirmLeave = false
     @Published public var errorMessage: String?
+    /// The guest's separate consent to record video. Off by default; no camera without it.
+    @Published public private(set) var videoConsent = false
+    /// The guest's video quality (the host's cap may lower it).
+    @Published public var videoPreset: VideoPreset = .hd1080
+    @Published public var cameraID: String?
+    /// The guest's video state for this take, or why there is none.
+    @Published public private(set) var videoText: String?
+    /// The guest stopped their video mid-take: keep or delete what was recorded?
+    @Published public private(set) var askVideoDecision = false
+
+    public let video: any VideoRecorderAPI
+    /// The video of the running take is being recorded.
+    private var videoRecording = false
+    /// Frames of the take when it last reported, for the withdrawal time.
+    private var takeFrames: UInt64 = 0
+    /// The last camera job; tests await it.
+    private(set) var videoTask: Task<Void, Never>?
 
     private let factory: any RoomFactory
     private let makeAudio: LiveAudioMaker
@@ -51,10 +69,119 @@ public final class JoinModel: ObservableObject {
 
     public init(factory: any RoomFactory = FFIRoomFactory(),
                 makeAudio: @escaping LiveAudioMaker = { LiveAudio(transport: $0) },
+                video: (any VideoRecorderAPI)? = nil,
                 sessionsRoot: URL) {
         self.factory = factory
         self.makeAudio = makeAudio
         self.sessionsRoot = sessionsRoot
+        self.video = video ?? CameraRecorder()
+        self.video.onFailure = { [weak self] reason in self?.videoFailed(reason) }
+    }
+
+    /// Ticking the video box opens the camera for the preview; unticking closes it. The
+    /// room learns the choice at once (it applies to takes that start afterwards).
+    public func setVideoConsent(_ on: Bool) async {
+        if on {
+            do {
+                try await video.openPreview(cameraID: cameraID, preset: videoPreset)
+                videoConsent = true
+                videoText = nil
+            } catch {
+                videoConsent = false
+                videoText = error.localizedDescription
+            }
+        } else {
+            videoConsent = false
+            if !videoRecording { video.closePreview() }
+        }
+        perform { try room?.setVideo(videoConsent) }
+    }
+
+    /// The guest stops their video during the take; the call and the audio go on.
+    public func withdrawVideo() async {
+        await videoTask?.value
+        guard videoRecording else { return }
+        videoRecording = false
+        await video.withdraw(atNs: clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW))
+        videoConsent = false
+        askVideoDecision = true
+        perform { try room?.setVideo(false) }
+        reportVideo("kapattı \(formatElapsed(frames: takeFrames))")
+        videoText = "Görüntü kaydı kapalı."
+    }
+
+    public func resolveVideo(delete: Bool) async {
+        guard askVideoDecision else { return }
+        await video.resolveWithdrawal(delete: delete)
+        askVideoDecision = false
+        video.closePreview()
+        videoText = delete ? "Görüntü kaydı kapalı; bu bölümdeki görüntün silindi."
+            : "Görüntü kaydı kapalı; o ana kadarki görüntün host'a gönderilecek."
+    }
+
+    private func startVideo(dir: URL, videoMax: String?) {
+        let preset = videoPreset.capped(by: videoMax.flatMap(VideoPreset.init(rawValue:)))
+        let camera = cameraID
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            switch await video.start(dir: dir, preset: preset, cameraID: camera) {
+            case .recording:
+                videoRecording = true
+                videoText = "Görüntün kaydediliyor · \(preset.title)"
+                reportVideo("kaydediyor \(preset.title)")
+            case .failed(let reason):
+                videoText = "Görüntü kaydı yok: \(reason)"
+                reportVideo("kayıt yok: \(reason)")
+            }
+        }
+    }
+
+    private func stopVideo() {
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            if askVideoDecision { return }
+            guard videoRecording else { return }
+            videoRecording = false
+            let manifest = await video.stop()
+            video.closePreview()
+            if let manifest, manifest.state == "stopped" {
+                let reason = manifest.reason ?? "bilinmeyen neden"
+                videoText = "Görüntü kaydı durdu: \(reason)"
+                reportVideo("durdu: \(reason)")
+            } else {
+                videoText = "Görüntün kaydedildi; ses gönderildikten sonra host'a gidecek."
+                reportVideo("kaydedildi")
+            }
+        }
+    }
+
+    private func videoFailed(_ reason: String) {
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self, videoRecording else { return }
+            videoRecording = false
+            await video.fail(reason: reason)
+            video.closePreview()
+            videoText = "Görüntü kaydı durdu: \(reason)"
+            reportVideo("durdu: \(reason)")
+        }
+    }
+
+    private func reportVideo(_ text: String) {
+        perform { try room?.videoStatus(text) }
+    }
+
+    private func perform(_ action: () throws -> Void) {
+        do {
+            try action()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     public var canJoin: Bool {
@@ -106,8 +233,10 @@ public final class JoinModel: ObservableObject {
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             sessionsRoot: sessionsRoot.path, device: device)
         do {
-            room = try factory.join(config)
+            let room = try factory.join(config)
+            self.room = room
             phase = .connecting
+            try room.setVideo(videoConsent)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -145,8 +274,25 @@ public final class JoinModel: ObservableObject {
         guard let t = transfer else { return nil }
         if let failure = t.failure { return "Gönderilemedi: \(failure)" }
         if t.done { return "Host'a gönderildi ✓" }
+        if t.audioDone {
+            guard t.videoTotalBytes > 0 else { return "Ses gönderildi ✓ · görüntü bekleniyor" }
+            let percent = Int(Double(t.videoAckedBytes) / Double(t.videoTotalBytes) * 100)
+            return "Ses gönderildi ✓ · görüntü gönderiliyor · %\(min(99, percent))"
+        }
         let percent = t.totalBytes == 0 ? 0 : Int(Double(t.ackedBytes) / Double(t.totalBytes) * 100)
         return "Host'a gönderiliyor · %\(min(99, percent))"
+    }
+
+    /// What leaving now would leave unsent (shown when `confirmLeave`).
+    public var leaveWarning: String {
+        let base = "Ayrılırsan gönderim yarıda kalır ve kaldığı yerden devam etmez; dosyalar bu Mac'te kalır."
+        guard let t = transfer else { return "Kayıtların henüz host'a ulaşmadı. " + base }
+        if t.audioDone {
+            let left = t.videoTotalBytes - min(t.videoAckedBytes, t.videoTotalBytes)
+            let size = ByteCountFormatter.string(fromByteCount: Int64(left), countStyle: .file)
+            return "Görüntünün \(size) kısmı henüz gönderilmedi. " + base
+        }
+        return "Sesin henüz host'a ulaşmadı. " + base
     }
 
     /// Back to the green room after the call ended.
@@ -159,12 +305,29 @@ public final class JoinModel: ObservableObject {
         reconnecting = false
         muted = false
         consent = false
+        videoConsent = false
         transfer = nil
         hasPendingTransfer = false
+        videoText = nil
         startPreview()
     }
 
+    /// Waits until the take's video is closed and renamed (call before quitting).
+    public func settleVideo() async {
+        await videoTask?.value
+    }
+
     private func end(_ message: String) {
+        stopVideo()
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            // Leaving with the keep/delete question open keeps the video, as a finished
+            // take would; then the camera goes off.
+            if askVideoDecision { await resolveVideo(delete: false) }
+            video.closePreview()
+        }
         audio?.stop()
         audio = nil
         room?.close()
@@ -216,10 +379,13 @@ public final class JoinModel: ObservableObject {
             case .removed:
                 end("Host seni oturumdan çıkardı. Kayıtların bu Mac'te duruyor.")
                 return
-            case .recordingStarted(_, let dir):
+            case .recordingStarted(_, let dir, let videoMax, let promised):
                 recordingDir = URL(fileURLWithPath: dir)
                 recordingProblem = nil
+                takeFrames = 0
+                if promised { startVideo(dir: URL(fileURLWithPath: dir), videoMax: videoMax) }
             case .recordingStopped(_, let dir, let summary):
+                stopVideo()
                 recordingDir = URL(fileURLWithPath: dir)
                 recordingElapsed = nil
                 if let summary, summary.state != .finished {
@@ -238,6 +404,7 @@ public final class JoinModel: ObservableObject {
         if phase == .inCall, let audio { inputLevel = audio.takeInputPeak() }
         if let recording = poll.recording {
             recordingElapsed = formatElapsed(frames: recording.status.timelineFrames)
+            takeFrames = recording.status.timelineFrames
             recordingDir = URL(fileURLWithPath: recording.dir)
             if let failure = recording.status.failure { recordingProblem = failure }
         } else {

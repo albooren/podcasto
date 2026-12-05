@@ -132,7 +132,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Leaving finalizes a guest's local recording; closing the room tells guests.
         join?.leave(force: true)
         room?.close()
-        return .terminateNow
+        // The open video segment is finished and renamed before the app goes.
+        let (model, join) = (self.model, self.join)
+        Task { @MainActor in
+            await model?.settleVideo()
+            await join?.settleVideo()
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {

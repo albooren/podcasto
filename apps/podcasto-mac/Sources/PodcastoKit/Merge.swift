@@ -41,6 +41,23 @@ public struct MergeLoudness: Codable, Equatable, Sendable {
     }
 }
 
+/// One person's camera on the timeline.
+public struct MergeVideo: Codable, Equatable, Sendable {
+    public var person: String
+    public var camera: String
+    public var segments: Int
+    public var startS: Double
+    public var state: String
+
+    public init(person: String, camera: String, segments: Int, startS: Double, state: String) {
+        self.person = person
+        self.camera = camera
+        self.segments = segments
+        self.startS = startS
+        self.state = state
+    }
+}
+
 /// What `podcasto_merge` wrote to `teslim/`.
 public struct MergeReport: Codable, Equatable, Sendable {
     public var dir: String
@@ -51,9 +68,32 @@ public struct MergeReport: Codable, Equatable, Sendable {
     public var loudness: MergeLoudness
     public var lufsTarget: Double
     public var truePeakTarget: Double
+    public var video: [MergeVideo]
+    /// `proje.fcpxml` (Final Cut Pro / DaVinci Resolve).
+    public var timeline: String?
+
+    enum CodingKeys: String, CodingKey {
+        case dir, lengthS, sources, problems, loudness, lufsTarget, truePeakTarget, video, timeline
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        dir = try c.decode(String.self, forKey: .dir)
+        lengthS = try c.decode(Double.self, forKey: .lengthS)
+        sources = try c.decode([MergeSource].self, forKey: .sources)
+        problems = try c.decode([String].self, forKey: .problems)
+        loudness = try c.decode(MergeLoudness.self, forKey: .loudness)
+        lufsTarget = try c.decode(Double.self, forKey: .lufsTarget)
+        truePeakTarget = try c.decode(Double.self, forKey: .truePeakTarget)
+        video = try c.decodeIfPresent([MergeVideo].self, forKey: .video) ?? []
+        timeline = try c.decodeIfPresent(String.self, forKey: .timeline)
+    }
 
     public init(dir: String, lengthS: Double, sources: [MergeSource], problems: [String],
-                loudness: MergeLoudness, lufsTarget: Double, truePeakTarget: Double) {
+                loudness: MergeLoudness, lufsTarget: Double, truePeakTarget: Double,
+                video: [MergeVideo] = [], timeline: String? = nil) {
+        self.video = video
+        self.timeline = timeline
         self.dir = dir
         self.lengthS = lengthS
         self.sources = sources

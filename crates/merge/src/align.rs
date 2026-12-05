@@ -82,6 +82,12 @@ impl Placement {
     }
 }
 
+/// The (fractional) audio frame of this recording captured at `ns` on its Mac's clock.
+pub fn frame_at(m: &SessionManifest, ns: u64) -> Option<f64> {
+    let t = timeline(m)?;
+    Some(((ns as i128 - t.ref_ns as i128) as f64 - t.line.a) / t.line.b)
+}
+
 /// `ns − ref_ns = line(frame)` for one recording.
 struct Timeline {
     ref_ns: u64,

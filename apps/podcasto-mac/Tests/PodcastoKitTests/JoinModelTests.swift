@@ -77,7 +77,7 @@ final class JoinModelTests: XCTestCase {
         model.join()
         let status = RecorderStatus(running: true, timelineFrames: 48_000, framesWritten: 48_000, droppedFrames: 0,
                                     xruns: 0, gaps: 0, levels: [0.1], failure: nil, diskFreeBytes: nil, diskSecondsLeft: nil)
-        factory.guest.next.events = [.admitted, .recordingStarted(sessionId: "s1", dir: "/tmp/p/x (konuk)")]
+        factory.guest.next.events = [.admitted, .recordingStarted(sessionId: "s1", dir: "/tmp/p/x (konuk)", videoMax: nil, video: false)]
         factory.guest.next.recording = GuestRecording(sessionId: "s1", dir: "/tmp/p/x (konuk)", status: status)
         model.tick()
         XCTAssertEqual(model.recordingElapsed, "00:00:01")
@@ -87,7 +87,7 @@ final class JoinModelTests: XCTestCase {
     func testRemovedEndsWithFilesKeptMessage() {
         ready()
         model.join()
-        factory.guest.next.events = [.admitted, .recordingStarted(sessionId: "s1", dir: "/tmp/p/x"), .removed]
+        factory.guest.next.events = [.admitted, .recordingStarted(sessionId: "s1", dir: "/tmp/p/x", videoMax: nil, video: false), .removed]
         model.tick()
         guard case .ended(let message) = model.phase else { return XCTFail("\(model.phase)") }
         XCTAssertTrue(message.contains("çıkardı"), message)

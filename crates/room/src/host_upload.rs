@@ -37,8 +37,15 @@ impl Entry {
         }
     }
 
-    fn done(&self) -> bool {
-        self.inbox.complete()
+    /// `done`, `audio_done` (audio verified, promised video still to come) or `receiving`.
+    fn progress_state(&self) -> &'static str {
+        if self.inbox.complete() {
+            "done"
+        } else if self.inbox.audio_complete() {
+            "audio_done"
+        } else {
+            "receiving"
+        }
     }
 
     fn event(&self, state: &str, message: Option<String>) -> HostEvent {
@@ -213,7 +220,7 @@ impl HostUploads {
                 }
                 if e.last_event.is_none_or(|t| now - t >= EVENT_EVERY) {
                     e.last_event = Some(now);
-                    reply.event = Some(e.event("receiving", None));
+                    reply.event = Some(e.event(e.progress_state(), None));
                 }
                 reply
             }
@@ -249,11 +256,7 @@ impl HostUploads {
                     event: None,
                 };
                 e.last_event = Some(Instant::now());
-                reply.event = Some(if e.done() {
-                    e.event("done", None)
-                } else {
-                    e.event("receiving", None)
-                });
+                reply.event = Some(e.event(e.progress_state(), None));
                 reply
             }
             Ok(false) => Reply {

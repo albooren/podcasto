@@ -34,6 +34,13 @@ struct StudioView: View {
                         ChannelsPanel(model: model)
                             .frame(maxWidth: .infinity)
                         VStack(spacing: 14) {
+                            if model.isRecording, let session = model.video.previewSession {
+                                CameraPreview(session: session)
+                                    .frame(height: 158)
+                                    .background(.black)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .accessibilityLabel("Kamera önizlemesi")
+                            }
                             GuestsPanel(room: room, studio: model)
                             HealthPanel(model: model)
                             MarkersPanel(model: model)

@@ -9,8 +9,10 @@ use recorder::tracks::{BIT_DEPTH, SAMPLE_RATE};
 use serde::Serialize;
 
 use crate::align::{Confidence, Method, Placement, place};
+use crate::fcpxml::{self, AudioClip};
 use crate::loudness::{Gain, Meter};
 use crate::resample::render_into;
+use crate::video::{Clip, VideoReport, place_person};
 use recorder::manifest::MANIFEST_FILE;
 
 const GUESTS_DIR: &str = "konuklar";
@@ -20,6 +22,7 @@ const PACKAGE_OLD: &str = "teslim.eski";
 const MIX_FILE: &str = "karisim.wav";
 const LABELS_FILE: &str = "isaretler.txt";
 const REPORT_FILE: &str = "birlestirme.json";
+const TIMELINE_FILE: &str = "proje.fcpxml";
 const BLOCK: usize = 48_000;
 const FULL_SCALE: f32 = 8_388_608.0;
 
@@ -78,6 +81,18 @@ pub struct Report {
     pub loudness: Gain,
     pub lufs_target: f64,
     pub true_peak_target: f64,
+    /// Each person's camera on the timeline (`proje.fcpxml`).
+    pub video: Vec<VideoReport>,
+    /// `proje.fcpxml` in the package.
+    pub timeline: PathBuf,
+}
+
+/// Someone whose video may belong to the take: their folder, manifest and placement.
+struct Person {
+    name: String,
+    dir: PathBuf,
+    manifest: SessionManifest,
+    placement: Placement,
 }
 
 struct Source {
@@ -97,7 +112,16 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     let out_len = host.frames_written as usize;
     let mut problems = Vec::new();
     let mut sources = host_sources(dir, &host);
-    sources.extend(guest_sources(dir, &host, &mut problems));
+    let mut people = vec![Person {
+        name: host
+            .tracks
+            .first()
+            .map_or_else(|| "Host".into(), |t| t.label.clone()),
+        dir: dir.to_path_buf(),
+        manifest: host.clone(),
+        placement: Placement::reference(),
+    }];
+    sources.extend(guest_sources(dir, &host, &mut problems, &mut people));
 
     let part = dir.join(PACKAGE_PART);
     if part.exists() {
@@ -125,6 +149,29 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     }
     let loudness = write_mix(&written, &part.join(MIX_FILE), out_len, opts)?;
     write_labels(&host, &part.join(LABELS_FILE))?;
+    let mut clips: Vec<Clip> = Vec::new();
+    let mut video = Vec::new();
+    for p in &people {
+        if let Some((c, r)) = place_person(&p.name, &p.dir, &p.manifest, p.placement, &mut problems)
+        {
+            clips.extend(c);
+            video.push(r);
+        }
+    }
+    let final_dir = dir.join(PACKAGE_DIR);
+    let names: Vec<String> = reports.iter().map(|r| r.file.clone()).collect();
+    let paths: Vec<PathBuf> = names.iter().map(|n| final_dir.join(n)).collect();
+    let audio: Vec<AudioClip> = names
+        .iter()
+        .zip(&paths)
+        .map(|(n, p)| AudioClip {
+            name: n.trim_end_matches(".wav"),
+            path: p,
+        })
+        .collect();
+    let title = host.title.clone().unwrap_or_else(|| "Podcasto".into());
+    let length_s = out_len as f64 / f64::from(SAMPLE_RATE);
+    fcpxml::write(&part.join(TIMELINE_FILE), &title, length_s, &audio, &clips)?;
     let report = Report {
         dir: dir.join(PACKAGE_DIR),
         length_s: out_len as f64 / f64::from(SAMPLE_RATE),
@@ -133,6 +180,8 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
         loudness,
         lufs_target: opts.lufs,
         true_peak_target: opts.true_peak,
+        video,
+        timeline: final_dir.join(TIMELINE_FILE),
     };
     fs::write(part.join(REPORT_FILE), serde_json::to_vec_pretty(&report)?)?;
     replace_package(dir)?;
@@ -165,7 +214,12 @@ fn guest_name(folder: &str) -> String {
     }
 }
 
-fn guest_sources(dir: &Path, host: &SessionManifest, problems: &mut Vec<String>) -> Vec<Source> {
+fn guest_sources(
+    dir: &Path,
+    host: &SessionManifest,
+    problems: &mut Vec<String>,
+    people: &mut Vec<Person>,
+) -> Vec<Source> {
     let Ok(entries) = fs::read_dir(dir.join(GUESTS_DIR)) else {
         return Vec::new();
     };
@@ -216,6 +270,12 @@ fn guest_sources(dir: &Path, host: &SessionManifest, problems: &mut Vec<String>)
                 [frames_s(at), frames_s(placement.ratio * g.frames as f64)]
             })
             .collect();
+        people.push(Person {
+            name: name.clone(),
+            dir: folder.clone(),
+            manifest: m.clone(),
+            placement,
+        });
         let several = m.tracks.len() > 1;
         for (i, t) in m.tracks.iter().enumerate() {
             let person = if several && i > 0 {

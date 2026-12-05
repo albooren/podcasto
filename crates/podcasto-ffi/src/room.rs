@@ -73,6 +73,9 @@ enum HostCmd {
         session_id: String,
         #[serde(default)]
         dir: Option<PathBuf>,
+        /// Highest video quality guests may record: `4k`, `1080p` or `off`.
+        #[serde(default)]
+        video_max: Option<String>,
     },
     StopRecording,
     Marker {
@@ -198,7 +201,17 @@ pub unsafe extern "C" fn podcasto_room_host_command(
                 host.mute(participant_id);
                 json!({})
             }
-            HostCmd::StartRecording { session_id, dir } => {
+            HostCmd::StartRecording {
+                session_id,
+                dir,
+                video_max,
+            } => {
+                if let Some(v) = &video_max
+                    && !VIDEO_PRESETS.contains(&v.as_str())
+                {
+                    return Err(format!("unknown video quality: {v}"));
+                }
+                host.set_video_max(video_max);
                 let host_start_ns = now_ns();
                 host.start_recording(&session_id, host_start_ns, dir);
                 json!({ "host_start_ns": host_start_ns })
@@ -359,7 +372,19 @@ enum GuestCmd {
     /// Stops the local recording without the host (e.g. the host is unreachable).
     StopRecording,
     Leave,
+    /// The guest's consent to record video; takes started later promise video.
+    SetVideo {
+        enabled: bool,
+    },
+    /// The app's video state for the host's guest list (`None` clears it).
+    VideoStatus {
+        #[serde(default)]
+        text: Option<String>,
+    },
 }
+
+/// Video quality values the room carries.
+const VIDEO_PRESETS: [&str; 3] = ["4k", "1080p", "off"];
 
 #[derive(Default)]
 struct Outbox {
@@ -394,6 +419,10 @@ struct Active {
     dir: PathBuf,
     recorder: Recorder,
     last_report: Instant,
+    /// The host's cap for this take.
+    video_max: Option<String>,
+    /// This take promised video (the guest had consented when it started).
+    video: bool,
 }
 
 struct Pump {
@@ -402,6 +431,10 @@ struct Pump {
     guest: Arc<RoomGuest>,
     outbox: Arc<Mutex<Outbox>>,
     active: Option<Active>,
+    /// The guest's video consent.
+    video: bool,
+    /// The app's latest video state, sent with every status report.
+    video_text: Option<String>,
 }
 
 impl Pump {
@@ -427,10 +460,17 @@ impl Pump {
             dropped_frames: dropped,
             failure,
             state: state.to_string(),
+            video: self.video_text.clone(),
         });
     }
 
-    fn start(&mut self, session_id: String, title: String, host_start_ns: u64) {
+    fn start(
+        &mut self,
+        session_id: String,
+        title: String,
+        host_start_ns: u64,
+        video_max: Option<String>,
+    ) {
         if self
             .active
             .as_ref()
@@ -439,9 +479,15 @@ impl Pump {
             return; // Reconnected during the same recording: keep going.
         }
         self.stop_active();
-        match self.open(&session_id, &title, host_start_ns) {
+        match self.open(&session_id, &title, host_start_ns, video_max) {
             Ok(active) => {
-                self.emit(json!({ "type": "recording_started", "session_id": session_id, "dir": active.dir }));
+                self.emit(json!({
+                    "type": "recording_started",
+                    "session_id": session_id,
+                    "dir": active.dir,
+                    "video_max": active.video_max,
+                    "video": active.video,
+                }));
                 self.report(&session_id, 0, 0, None, "recording");
                 // The take goes to the host while it records.
                 self.guest.upload(&session_id, active.dir.clone());
@@ -454,7 +500,15 @@ impl Pump {
         }
     }
 
-    fn open(&self, session_id: &str, title: &str, host_start_ns: u64) -> Result<Active, String> {
+    fn open(
+        &self,
+        session_id: &str,
+        title: &str,
+        host_start_ns: u64,
+        video_max: Option<String>,
+    ) -> Result<Active, String> {
+        // No video when the host turned it off for this take.
+        let video = self.video && video_max.as_deref() != Some("off");
         let source: Box<dyn AudioSource> = match self.cfg.synthetic {
             Some(0) => return Err("synthetic needs at least 1 channel".into()),
             Some(n) => Box::new(SyntheticSource::new(n)),
@@ -491,6 +545,7 @@ impl Pump {
                 } else {
                     RecordConfig::default().silence_timeout
                 },
+                video,
                 ..RecordConfig::default()
             },
         )
@@ -503,6 +558,8 @@ impl Pump {
             dir,
             recorder,
             last_report: Instant::now(),
+            video_max,
+            video,
         })
     }
 
@@ -554,7 +611,13 @@ impl Pump {
                 session_id,
                 title,
                 host_start_ns,
-            } => self.start(session_id.clone(), title.clone(), *host_start_ns),
+                video_max,
+            } => self.start(
+                session_id.clone(),
+                title.clone(),
+                *host_start_ns,
+                video_max.clone(),
+            ),
             // The host sends this only when it is not recording (live, or on reconnect with
             // the last take it stopped). Whatever runs here, possibly an earlier take missed
             // while offline, has ended at the host too.
@@ -600,7 +663,13 @@ impl Pump {
                 self.report(&sid, elapsed, dropped, failure, "recording");
             }
             if let Some(a) = &self.active {
-                let snapshot = json!({ "session_id": a.session_id, "dir": a.dir, "status": to_value(&status).unwrap_or(Value::Null) });
+                let snapshot = json!({
+                    "session_id": a.session_id,
+                    "dir": a.dir,
+                    "status": to_value(&status).unwrap_or(Value::Null),
+                    "video_max": a.video_max,
+                    "video": a.video,
+                });
                 self.outbox
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -628,6 +697,14 @@ impl Pump {
                         self.guest.leave();
                     }
                     Ok(GuestCmd::SetMuted { muted }) => self.guest.set_muted(muted),
+                    Ok(GuestCmd::SetVideo { enabled }) => self.video = enabled,
+                    Ok(GuestCmd::VideoStatus { text }) => {
+                        self.video_text = text;
+                        // Sent at once, not at the next periodic report.
+                        if let Some(a) = &mut self.active {
+                            a.last_report = Instant::now() - STATUS_INTERVAL;
+                        }
+                    }
                     Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
                 }
             }
@@ -661,6 +738,8 @@ fn guest_join(text: &str) -> Result<(PodcastoRoomGuest, Value), String> {
                 guest: pump_guest,
                 outbox: pump_outbox,
                 active: None,
+                video: false,
+                video_text: None,
             }
             .run(rx, stop_flag)
         })
@@ -837,11 +916,14 @@ mod tests {
             guest: Arc::new(RoomGuest::connect(invite, "Deniz".into())),
             outbox: Arc::default(),
             active: None,
+            video: false,
+            video_text: None,
         };
         pump.on_event(&GuestEvent::StartRecording {
             session_id: "A".into(),
             title: "T".into(),
             host_start_ns: 1,
+            video_max: None,
         });
         assert!(pump.active.is_some());
         // Offline through the end of A and a whole take B: on reconnect the host only

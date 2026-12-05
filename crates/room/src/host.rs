@@ -70,9 +70,11 @@ pub enum HostEvent {
         dropped_frames: u64,
         failure: Option<String>,
         state: String,
+        video: Option<String>,
     },
-    /// A guest's files for a take: `receiving`, `done` (every file verified, including
-    /// `session.json`) or `refused` (with the reason).
+    /// A guest's files for a take: `receiving`, `audio_done` (tracks and `session.json`
+    /// verified, promised video still coming), `done` (everything verified) or `refused`
+    /// (with the reason).
     GuestTransfer {
         participant_id: u32,
         session_id: String,
@@ -129,6 +131,7 @@ impl Participant {
 struct Recording {
     session_id: String,
     host_start_ns: u64,
+    video_max: Option<String>,
 }
 
 #[derive(Default)]
@@ -137,6 +140,8 @@ struct State {
     next_pid: u32,
     recording: Option<Recording>,
     last_stopped: Option<String>,
+    /// Video quality cap sent with the next StartRecording.
+    video_max: Option<String>,
     events: Vec<HostEvent>,
     audio: VecDeque<(u32, u32, Vec<u8>)>,
 }
@@ -342,7 +347,13 @@ impl RoomHost {
             session_id: r.session_id.clone(),
             title: self.shared.title.clone(),
             host_start_ns: r.host_start_ns,
+            video_max: r.video_max.clone(),
         }
+    }
+
+    /// Highest video quality guests may record in later takes (`4k`, `1080p`, `off`).
+    pub fn set_video_max(&self, video_max: Option<String>) {
+        self.shared.lock().video_max = video_max;
     }
 
     /// Every admitted guest starts recording locally (and guests admitted later, too).
@@ -353,6 +364,7 @@ impl RoomHost {
         let r = Recording {
             session_id: session_id.to_string(),
             host_start_ns,
+            video_max: st.video_max.clone(),
         };
         let mut expected = Vec::new();
         for (pid, p) in st
@@ -511,6 +523,7 @@ fn register(
                     session_id: r.session_id.clone(),
                     title: shared.title.clone(),
                     host_start_ns: r.host_start_ns,
+                    video_max: r.video_max.clone(),
                 }),
                 (None, Some(last)) => p.send(ControlMsg::StopRecording {
                     session_id: last.clone(),
@@ -694,6 +707,7 @@ fn handle(
             dropped_frames,
             failure,
             state,
+            video,
         } => {
             let mut st = shared.lock();
             if st.participants.get(&pid).is_some_and(|p| p.is_conn(conn)) {
@@ -704,6 +718,7 @@ fn handle(
                     dropped_frames,
                     failure,
                     state,
+                    video,
                 });
             }
         }

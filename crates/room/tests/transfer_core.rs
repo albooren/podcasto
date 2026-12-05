@@ -5,7 +5,9 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use room::transfer::{FileState, HEADER_ZONE, Inbox, MAX_CHUNK, Outbox, Refusal, valid_file_name};
+use room::transfer::{
+    FileState, HEADER_ZONE, Inbox, MAX_CHUNK, MAX_FILES, Outbox, Refusal, is_video, valid_file_name,
+};
 use sha2::{Digest, Sha256};
 
 fn plenty(_: &Path) -> u64 {
@@ -136,9 +138,10 @@ fn bad_names_and_oversize_are_refused_and_write_nothing() {
 fn too_many_files_refused() {
     let tmp = tempfile::tempdir().unwrap();
     let mut inbox = Inbox::new(tmp.path().to_path_buf(), 0, plenty);
-    for i in 1..=64 {
+    assert_eq!(MAX_FILES, 512);
+    for i in 0..MAX_FILES {
         inbox
-            .write(&format!("track-{i:02}-a.wav"), HEADER_ZONE, b"x")
+            .write(&format!("video-01-{i:03}.mov"), 0, b"x")
             .unwrap();
     }
     assert!(matches!(
@@ -386,4 +389,229 @@ fn inbox_is_complete_only_with_every_track_the_manifest_names() {
     assert!(!inbox.complete(), "track 2 never arrived");
     deliver(&mut inbox, "track-02-b.wav", &wav_bytes(1000));
     assert!(inbox.complete());
+}
+
+#[test]
+fn video_file_names() {
+    for good in ["video-01-000.mov", "video-02-137.mov", "video.json"] {
+        assert!(valid_file_name(good), "{good}");
+    }
+    for bad in [
+        "video-1-000.mov",
+        "video-01-00.mov",
+        "video-01-000.mp4",
+        ".video-01-000.mov.part",
+        "video-01-000.mov.part",
+        "video-aa-000.mov",
+        "video.json.part",
+    ] {
+        assert!(!valid_file_name(bad), "{bad}");
+    }
+    assert!(is_video("video-01-000.mov") && is_video("video.json"));
+    assert!(!is_video("track-01-a.wav") && !is_video("session.json"));
+}
+
+const VIDEO_DONE: &[u8] =
+    br#"{"state":"finished","segments":[{"file":"video-01-000.mov"},{"file":"video-01-001.mov"}]}"#;
+
+fn video_take(dir: &Path, video_json: &[u8]) {
+    fs::write(dir.join("track-01-a.wav"), wav_bytes(3000)).unwrap();
+    fs::write(dir.join("session.json"), br#"{"video":true}"#).unwrap();
+    fs::write(dir.join("video-01-000.mov"), wav_bytes(5000)).unwrap();
+    fs::write(dir.join("video-01-001.mov"), wav_bytes(4000)).unwrap();
+    fs::write(dir.join("video.json"), video_json).unwrap();
+}
+
+/// Sends everything the outbox offers, verifying each finished file at once; returns
+/// the files in the order they were verified.
+fn drain(out: &mut Outbox) -> Vec<String> {
+    let mut order = Vec::new();
+    loop {
+        while out.next_chunk().is_some() {}
+        let ready = out.ready_to_finish();
+        let Some(file) = ready.into_iter().next() else {
+            return order;
+        };
+        out.mark_finish_sent(&file);
+        out.ack(&[FileState {
+            file: file.clone(),
+            received: 0,
+            done: true,
+        }]);
+        order.push(file);
+    }
+}
+
+#[test]
+fn video_goes_after_the_audio_and_video_json_last() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(tmp.path(), VIDEO_DONE);
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    assert_eq!(
+        drain(&mut out),
+        [
+            "track-01-a.wav",
+            "session.json",
+            "video-01-000.mov",
+            "video-01-001.mov",
+            "video.json"
+        ]
+    );
+    assert!(out.audio_done() && out.all_done());
+}
+
+#[test]
+fn video_waits_while_not_allowed_or_the_take_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(tmp.path(), VIDEO_DONE);
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_allow_video(true);
+    let chunks: Vec<String> = std::iter::from_fn(|| out.next_chunk())
+        .map(|c| c.file)
+        .collect();
+    assert!(
+        chunks.iter().all(|f| !is_video(f)),
+        "running take: {chunks:?}"
+    );
+    out.set_finished();
+    out.set_allow_video(false);
+    assert_eq!(drain(&mut out), ["track-01-a.wav", "session.json"]);
+    assert!(out.audio_done());
+    assert!(!out.all_done(), "promised video still to come");
+    out.set_allow_video(true);
+    assert_eq!(drain(&mut out).len(), 3);
+    assert!(out.all_done());
+}
+
+#[test]
+fn video_json_still_being_written_is_not_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(
+        tmp.path(),
+        br#"{"state":"recording","segments":[{"file":"video-01-000.mov"}]}"#,
+    );
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    let order = drain(&mut out);
+    assert!(!order.contains(&"video.json".to_string()), "{order:?}");
+    assert!(!out.all_done());
+    assert!(!order.iter().any(|f| f.ends_with(".mov")), "{order:?}");
+    fs::write(tmp.path().join("video.json"), VIDEO_DONE).unwrap();
+    assert_eq!(
+        drain(&mut out),
+        ["video-01-000.mov", "video-01-001.mov", "video.json"]
+    );
+    assert!(out.all_done());
+}
+
+#[test]
+fn promised_video_without_video_json_is_not_done() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::write(tmp.path().join("track-01-a.wav"), wav_bytes(3000)).unwrap();
+    fs::write(tmp.path().join("session.json"), br#"{"video":true}"#).unwrap();
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    drain(&mut out);
+    assert!(out.audio_done() && !out.all_done());
+}
+
+#[test]
+fn progress_counts_audio_and_video_apart() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(tmp.path(), VIDEO_DONE);
+    let out = Outbox::new(tmp.path().to_path_buf());
+    assert_eq!(out.progress(), (0, 3000 - HEADER_ZONE));
+    assert_eq!(out.video_progress(), (0, 9000 + VIDEO_DONE.len() as u64));
+}
+
+#[test]
+fn inbox_is_audio_complete_before_the_promised_video() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut inbox = Inbox::new(tmp.path().to_path_buf(), 0, plenty);
+    let json = br#"{"video":true,"tracks":[{"file_name":"track-01-a.wav"}]}"#.to_vec();
+    deliver(&mut inbox, "track-01-a.wav", &wav_bytes(1000));
+    deliver(&mut inbox, "session.json", &json);
+    assert!(inbox.audio_complete() && !inbox.complete());
+    deliver(&mut inbox, "video-01-000.mov", &wav_bytes(700));
+    deliver(&mut inbox, "video.json", VIDEO_DONE);
+    assert!(!inbox.complete(), "segment 001 missing");
+    deliver(&mut inbox, "video-01-001.mov", &wav_bytes(700));
+    assert!(inbox.complete());
+}
+
+#[test]
+fn promised_video_with_no_segments_completes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut inbox = Inbox::new(tmp.path().to_path_buf(), 0, plenty);
+    let json = br#"{"video":true,"tracks":[{"file_name":"track-01-a.wav"}]}"#.to_vec();
+    deliver(&mut inbox, "track-01-a.wav", &wav_bytes(1000));
+    deliver(&mut inbox, "session.json", &json);
+    deliver(
+        &mut inbox,
+        "video.json",
+        r#"{"state":"stopped","reason":"Kamera açılamadı","segments":[]}"#.as_bytes(),
+    );
+    assert!(inbox.complete());
+}
+
+#[test]
+fn video_segments_have_no_header_zone_and_a_bigger_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut inbox = Inbox::new(tmp.path().to_path_buf(), 0, plenty);
+    assert_eq!(inbox.write("video-01-000.mov", 0, b"abc").unwrap(), 3);
+    assert!(inbox.write("video-01-000.mov", 3, b"x").is_ok());
+    assert!(matches!(
+        inbox
+            .write("video-01-001.mov", 0, &[])
+            .and_then(|_| inbox.finish("video-01-001.mov", &[], 9 << 30, [0; 32])),
+        Err(Refusal::TooLarge)
+    ));
+}
+
+#[test]
+fn video_is_held_while_the_guest_decides_about_a_withdrawal() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(
+        tmp.path(),
+        br#"{"state":"withdrawing","segments":[{"file":"video-01-000.mov"},{"file":"video-01-001.mov"}]}"#,
+    );
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    assert_eq!(drain(&mut out), ["track-01-a.wav", "session.json"]);
+    // Sil: the segments are deleted and the manifest says so.
+    fs::remove_file(tmp.path().join("video-01-000.mov")).unwrap();
+    fs::remove_file(tmp.path().join("video-01-001.mov")).unwrap();
+    fs::write(
+        tmp.path().join("video.json"),
+        br#"{"state":"withdrawn","segments":[],"deleted_segments":2}"#,
+    )
+    .unwrap();
+    assert_eq!(drain(&mut out), ["video.json"]);
+    assert!(out.all_done());
+}
+
+#[test]
+fn only_segments_the_final_manifest_lists_are_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(
+        tmp.path(),
+        br#"{"state":"finished","segments":[{"file":"video-01-001.mov"}]}"#,
+    );
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    assert_eq!(
+        drain(&mut out),
+        [
+            "track-01-a.wav",
+            "session.json",
+            "video-01-001.mov",
+            "video.json"
+        ]
+    );
 }

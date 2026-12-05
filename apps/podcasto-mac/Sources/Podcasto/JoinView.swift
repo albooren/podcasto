@@ -44,7 +44,13 @@ struct JoinView: View {
             Button("Kal", role: .cancel) {}
             Button("Yine de ayrıl", role: .destructive) { join.leave(force: true) }
         } message: {
-            Text("Ayrılırsan gönderim yarım kalır. Dosyalar bu Mac'te durur; host'a elle gönderebilirsin.")
+            Text(join.leaveWarning)
+        }
+        .alert("Görüntü kaydı kapandı", isPresented: Binding(get: { join.askVideoDecision }, set: { _ in })) {
+            Button("Sakla") { Task { await join.resolveVideo(delete: false) } }
+            Button("Sil", role: .destructive) { Task { await join.resolveVideo(delete: true) } }
+        } message: {
+            Text("Bu bölümde o ana kadar kaydedilen görüntün ne olsun? Saklarsan host'a gönderilir; silersen bu Mac'ten silinir ve gönderilmez. Sesin her durumda kaydediliyor.")
         }
     }
 
@@ -72,6 +78,34 @@ struct JoinView: View {
                 .foregroundStyle(Theme.muted)
             Toggle(JoinModel.consentText, isOn: $join.consent)
                 .toggleStyle(.checkbox)
+            Toggle(JoinModel.videoConsentText, isOn: Binding(get: { join.videoConsent },
+                                                             set: { on in Task { await join.setVideoConsent(on) } }))
+                .toggleStyle(.checkbox)
+            if join.videoConsent {
+                HStack(alignment: .top, spacing: 12) {
+                    if let session = join.video.previewSession {
+                        CameraPreview(session: session)
+                            .frame(width: 192, height: 108)
+                            .background(.black)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
+                    }
+                    VStack(alignment: .leading) {
+                        Picker("Kamera", selection: $join.cameraID) {
+                            Text("Sistem varsayılanı").tag(String?.none)
+                            ForEach(join.video.cameras()) { Text($0.name).tag(Optional($0.id)) }
+                        }
+                        Picker("Kalite", selection: $join.videoPreset) {
+                            Text("4K").tag(VideoPreset.fourK)
+                            Text("1080p").tag(VideoPreset.hd1080)
+                        }
+                        Text("Host daha düşük bir sınır koyduysa onunla kaydedilir.")
+                            .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                    }
+                }
+            }
+            if let text = join.videoText {
+                Text(text).foregroundStyle(Theme.warn).font(.system(size: 12))
+            }
             Button("Katıl") { join.join() }
                 .buttonStyle(.borderedProminent)
                 .tint(Theme.ok)
@@ -106,6 +140,15 @@ struct JoinView: View {
             }
             if let problem = join.recordingProblem {
                 Text(problem).foregroundStyle(Theme.warn)
+            }
+            if let text = join.videoText {
+                HStack(spacing: 8) {
+                    Label(text, systemImage: "video").foregroundStyle(Theme.muted)
+                    if text.hasPrefix("Görüntün kaydediliyor") {
+                        Button("Görüntü kaydını durdur") { Task { await join.withdrawVideo() } }
+                            .controlSize(.small)
+                    }
+                }
             }
             if let text = join.transferText {
                 Label(text, systemImage: join.transfer?.done == true ? "checkmark.circle.fill" : "arrow.up.circle")

@@ -12,6 +12,9 @@ public final class StudioModel: ObservableObject {
     }
 
     public static let sessionsRootKey = "sessionsRoot"
+    public static let videoPresetKey = "videoPreset"
+    public static let guestVideoMaxKey = "guestVideoMax"
+    public static let cameraKey = "videoCamera"
 
     @Published public var title = ""
     @Published public private(set) var devices: [DeviceInfo] = []
@@ -30,6 +33,8 @@ public final class StudioModel: ObservableObject {
     /// The last problem to show the user; cleared by the next successful action.
     @Published public var errorMessage: String?
     @Published public private(set) var notice: String?
+    /// This Mac's video for the take: "Görüntü kaydediliyor · 1080p · FaceTime", or why not.
+    @Published public private(set) var videoText: String?
 
     /// The open guest room, told when recording starts and stops and when markers are added.
     public weak var room: (any RoomRecordingLink)?
@@ -41,14 +46,50 @@ public final class StudioModel: ObservableObject {
     private var ballistics: [MeterBallistics] = []
     private var lastTick: Date?
     private var activity: (any NSObjectProtocol)?
+    /// The camera; video never stops or blocks the audio take.
+    public let video: any VideoRecorderAPI
+    /// Bytes per second of the video being recorded (0: none), for the disk estimate.
+    private var videoBytesPerSecond: Double = 0
+    /// The last camera job (start, stop, failure); tests await it.
+    private(set) var videoTask: Task<Void, Never>?
 
     /// True while a recording holds off idle sleep and App Nap.
     public var isPreventingSleep: Bool { activity != nil }
 
-    public init(engine: any EngineAPI = FFIEngine(), defaults: UserDefaults = .standard, synthetic: Int? = nil) {
+    public init(engine: any EngineAPI = FFIEngine(), defaults: UserDefaults = .standard, synthetic: Int? = nil,
+                video: (any VideoRecorderAPI)? = nil) {
         self.engine = engine
         self.defaults = defaults
         self.synthetic = synthetic
+        self.video = video ?? CameraRecorder()
+        self.video.onFailure = { [weak self] reason in self?.videoFailed(reason) }
+    }
+
+    /// Video quality for this Mac's takes.
+    public var videoPreset: VideoPreset {
+        get { defaults.string(forKey: Self.videoPresetKey).flatMap(VideoPreset.init(rawValue:)) ?? .off }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue.rawValue, forKey: Self.videoPresetKey)
+        }
+    }
+
+    /// The highest video quality guests may record.
+    public var guestVideoMax: VideoPreset {
+        get { defaults.string(forKey: Self.guestVideoMaxKey).flatMap(VideoPreset.init(rawValue:)) ?? .hd1080 }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue.rawValue, forKey: Self.guestVideoMaxKey)
+        }
+    }
+
+    /// Camera unique ID; nil is the system default camera.
+    public var cameraID: String? {
+        get { defaults.string(forKey: Self.cameraKey) }
+        set {
+            objectWillChange.send()
+            defaults.set(newValue, forKey: Self.cameraKey)
+        }
     }
 
     // MARK: Settings
@@ -78,7 +119,15 @@ public final class StudioModel: ObservableObject {
 
     public var elapsed: String { formatElapsed(frames: status?.timelineFrames ?? 0) }
 
-    public var diskLeft: String? { status?.diskSecondsLeft.map { formatDuration(seconds: $0) } }
+    /// Recording time left on disk, counting the video being recorded too.
+    public var diskLeft: String? {
+        guard let seconds = status?.diskSecondsLeft else { return nil }
+        guard videoBytesPerSecond > 0, seconds > 0, let free = status?.diskFreeBytes else {
+            return formatDuration(seconds: seconds)
+        }
+        let audio = Double(free) / Double(seconds)
+        return formatDuration(seconds: UInt64(Double(free) / (audio + videoBytesPerSecond)))
+    }
 
     // MARK: Devices
 
@@ -119,7 +168,8 @@ public final class StudioModel: ObservableObject {
                 title: trimmed.isEmpty ? nil : trimmed,
                 device: synthetic == nil ? selectedDevice : nil,
                 synthetic: synthetic,
-                labels: labels.count == channelCount ? labels : []
+                labels: labels.count == channelCount ? labels : [],
+                video: videoPreset != .off
             )
             let (info, session) = try engine.start(config)
             self.session = session
@@ -135,7 +185,10 @@ public final class StudioModel: ObservableObject {
                 reason: "Podcasto kayıt yapıyor"
             )
             phase = .recording
-            room?.recordingStarted(sessionId: UUID().uuidString, dir: sessionDir)
+            videoText = nil
+            videoBytesPerSecond = 0
+            if config.video, let dir = sessionDir { startVideo(dir: dir) }
+            room?.recordingStarted(sessionId: UUID().uuidString, dir: sessionDir, videoMax: guestVideoMax)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -170,6 +223,7 @@ public final class StudioModel: ObservableObject {
         }
         meters = meters.map { _ in MeterReading() }
         room?.recordingStopped()
+        stopVideo()
         do {
             phase = .finished(try session.stop())
         } catch {
@@ -191,6 +245,58 @@ public final class StudioModel: ObservableObject {
         sessionDir = nil
         errorMessage = nil
         refreshDevices()
+    }
+
+    // MARK: Video
+
+    /// Waits until the take's video is closed and renamed (call before quitting).
+    public func settleVideo() async {
+        await videoTask?.value
+    }
+
+    private func startVideo(dir: URL) {
+        let (preset, camera) = (videoPreset, cameraID)
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            switch await video.start(dir: dir, preset: preset, cameraID: camera) {
+            case .recording(let s):
+                videoBytesPerSecond = Double(s.bitrate) / 8
+                videoText = "Görüntü kaydediliyor · \(preset.title) · \(s.camera)"
+            case .failed(let reason):
+                videoText = "Görüntü kaydı yok: \(reason)"
+            }
+        }
+    }
+
+    private func stopVideo() {
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self, videoBytesPerSecond > 0 else { return }
+            let manifest = await video.stop()
+            video.closePreview()
+            videoBytesPerSecond = 0
+            if let manifest, manifest.state == "stopped" {
+                videoText = "Görüntü kaydı durdu: \(manifest.reason ?? "bilinmeyen neden")"
+            } else {
+                videoText = "Görüntü kaydedildi"
+            }
+        }
+    }
+
+    /// The camera stopped mid-take: video ends with the reason, the audio goes on.
+    private func videoFailed(_ reason: String) {
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self, videoBytesPerSecond > 0 else { return }
+            await video.fail(reason: reason)
+            video.closePreview()
+            videoBytesPerSecond = 0
+            videoText = "Görüntü kaydı durdu: \(reason)"
+        }
     }
 
     // MARK: Markers

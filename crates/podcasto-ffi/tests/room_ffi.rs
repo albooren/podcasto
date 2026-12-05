@@ -305,3 +305,100 @@ fn guest_take_lands_in_the_host_session_folder() {
         "{gseen:?}"
     );
 }
+
+/// The whole chain on one Mac: host recorder + room, a recording guest, transfer, merge.
+/// Both run on the same clock, so the guest's offset must equal the gap between the two
+/// first captured frames.
+#[test]
+fn merge_places_a_real_guest_take_by_clock() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (guest_root, host_dir) = (tmp.path().join("guest"), tmp.path().join("host"));
+    let (host, guest, _) = setup(&guest_root);
+    let cfg = json!({ "out_dir": host_dir, "synthetic": 1, "labels": ["Sen"] });
+    let mut out: *mut c_char = ptr::null_mut();
+    let rec = unsafe { podcasto_start(c(&cfg).as_ptr(), &mut out) };
+    take(out);
+    assert!(!rec.is_null());
+    host.cmd(json!({ "cmd": "start_recording", "session_id": "m1", "dir": host_dir }));
+    wait("guest recording", || {
+        guest.poll()["recording"]["dir"].as_str().map(str::to_owned)
+    });
+    thread::sleep(Duration::from_secs(4));
+    host.cmd(json!({ "cmd": "stop_recording" }));
+    take(unsafe { podcasto_stop(rec) });
+    let mut seen = Vec::new();
+    wait("transfer done", || {
+        seen.extend(host.events());
+        seen.iter()
+            .find(|e| e["type"] == "guest_transfer" && e["state"] == "done")
+            .cloned()
+    });
+    let report = take(unsafe { podcasto_merge(c(&json!({ "dir": host_dir })).as_ptr()) });
+    let g = &report["sources"][1];
+    assert_eq!(g["method"], "clock", "{report}");
+    let first = |dir: &std::path::Path| -> f64 {
+        let m: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
+        let a = &m["timing"][0];
+        a["host_ns"].as_f64().unwrap() - a["frame"].as_f64().unwrap() * 1e9 / 48_000.0
+    };
+    let guest_dir = std::fs::read_dir(host_dir.join("konuklar"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let expected_ms = (first(&guest_dir) - first(&host_dir)) / 1e6;
+    let got = g["offset_ms"].as_f64().unwrap();
+    eprintln!("offset {got:.3} ms, expected {expected_ms:.3} ms, {g}");
+    assert!((got - expected_ms).abs() < 5.0, "{report}");
+}
+
+#[test]
+fn guest_video_consent_cap_and_state_travel_with_the_take() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, guest, _) = setup(tmp.path());
+    guest.cmd(json!({ "cmd": "set_video", "enabled": true }));
+    host.cmd(json!({ "cmd": "start_recording", "session_id": "v1", "video_max": "1080p" }));
+    let rec = wait("guest recording", || {
+        let v = guest.poll();
+        v["recording"]["dir"]
+            .is_string()
+            .then(|| v["recording"].clone())
+    });
+    assert_eq!(rec["video_max"], "1080p", "{rec}");
+    assert_eq!(rec["video"], true, "{rec}");
+    guest.cmd(json!({ "cmd": "video_status", "text": "kaydediyor 1080p" }));
+    let mut hseen = Vec::new();
+    wait("video state at host", || {
+        hseen.extend(host.events());
+        hseen
+            .iter()
+            .find(|e| e["type"] == "guest_status" && e["video"] == "kaydediyor 1080p")
+            .cloned()
+    });
+    host.cmd(json!({ "cmd": "stop_recording" }));
+    let dir = rec["dir"].as_str().unwrap().to_owned();
+    let manifest = wait("finished manifest", || {
+        let m: Value = serde_json::from_slice(
+            &std::fs::read(std::path::Path::new(&dir).join("session.json")).ok()?,
+        )
+        .ok()?;
+        (m["state"] == "finished").then_some(m)
+    });
+    assert_eq!(manifest["video"], true);
+}
+
+#[test]
+fn without_video_consent_the_take_promises_no_video() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, guest, _) = setup(tmp.path());
+    host.cmd(json!({ "cmd": "start_recording", "session_id": "v2", "video_max": "4k" }));
+    let rec = wait("guest recording", || {
+        let v = guest.poll();
+        v["recording"]["dir"]
+            .is_string()
+            .then(|| v["recording"].clone())
+    });
+    assert_eq!(rec["video"], false, "{rec}");
+}
