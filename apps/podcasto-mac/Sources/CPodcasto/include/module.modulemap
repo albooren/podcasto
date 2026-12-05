@@ -1,0 +1,5 @@
+module CPodcasto {
+    header "podcasto.h"
+    link "podcasto_ffi"
+    export *
+}
