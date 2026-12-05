@@ -25,8 +25,10 @@ final class FakeHostRoom: HostRoomAPI, @unchecked Sendable {
     func reject(_ pid: UInt32) throws { calls.append("reject \(pid)") }
     func remove(_ pid: UInt32) throws { calls.append("remove \(pid)") }
     func mute(_ pid: UInt32) throws { calls.append("mute \(pid)") }
-    func startRecording(sessionId: String) throws -> UInt64 {
+    var lastStartDir: URL?
+    func startRecording(sessionId: String, dir: URL?) throws -> UInt64 {
         calls.append("start \(sessionId)")
+        lastStartDir = dir
         return 42
     }
     func stopRecording() throws { calls.append("stop") }
@@ -47,7 +49,7 @@ final class FakeHostRoom: HostRoomAPI, @unchecked Sendable {
 final class FakeGuestRoom: GuestRoomAPI, @unchecked Sendable {
     let invite = InviteInfo(roomId: "r1", title: "Bölüm 9", addrs: ["192.168.1.5:4000"])
     var calls: [String] = []
-    var next = GuestPoll(events: [], recording: nil, muted: false, participantId: 1, clock: nil)
+    var next = GuestPoll(events: [], recording: nil, transfer: nil, pending: false, muted: false, participantId: 1, clock: nil)
     var closed = false
     func setMuted(_ muted: Bool) throws {
         calls.append("muted \(muted)")

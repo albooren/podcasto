@@ -67,7 +67,7 @@ final class RoomModelTests: XCTestCase {
     func testRecordingIsForwardedAndGuestStatusShown() {
         model.open(title: "x")
         factory.host.participants = [ParticipantInfo(participantId: 1, name: "Deniz", state: "admitted", muted: false)]
-        model.recordingStarted(sessionId: "s1")
+        model.recordingStarted(sessionId: "s1", dir: URL(fileURLWithPath: "/tmp/host"))
         model.markerAdded(label: "giriş")
         XCTAssertEqual(factory.host.calls, ["start s1", "marker giriş"])
         factory.host.pending = [.guestStatus(1, GuestRecordingStatus(
@@ -110,5 +110,37 @@ final class RoomModelTests: XCTestCase {
         XCTAssertTrue(factory.host.calls.contains("marker "))
         studio.stop()
         XCTAssertEqual(factory.host.calls.last, "stop")
+    }
+
+    func testTransferBadgeAndPendingFlag() {
+        model.open(title: "x")
+        factory.host.participants = [ParticipantInfo(participantId: 1, name: "Deniz", state: "admitted", muted: false)]
+        model.recordingStarted(sessionId: "s1", dir: URL(fileURLWithPath: "/tmp/host"))
+        XCTAssertEqual(factory.host.lastStartDir, URL(fileURLWithPath: "/tmp/host"))
+        XCTAssertFalse(model.hasPendingTransfers)
+        factory.host.pending = [.guestTransfer(1, GuestTransferStatus(
+            sessionId: "s1", receivedBytes: 2_500_000, filesDone: 0, filesTotal: 1, state: "receiving", message: nil))]
+        model.tick(now: t0)
+        XCTAssertEqual(model.guests.first?.transfer, .receiving(bytes: 2_500_000))
+        XCTAssertTrue(model.hasPendingTransfers)
+        factory.host.pending = [.guestTransfer(1, GuestTransferStatus(
+            sessionId: "s1", receivedBytes: 0, filesDone: 0, filesTotal: 1, state: "refused", message: "Host'un diskinde yer kalmadı; aktarım bekliyor."))]
+        model.tick(now: t0)
+        XCTAssertEqual(model.guests.first?.transfer, .refused("Host'un diskinde yer kalmadı; aktarım bekliyor."))
+        XCTAssertTrue(model.hasPendingTransfers)
+        factory.host.pending = [.guestTransfer(1, GuestTransferStatus(
+            sessionId: "s1", receivedBytes: 3_000_000, filesDone: 2, filesTotal: 2, state: "done", message: nil))]
+        model.tick(now: t0)
+        XCTAssertEqual(model.guests.first?.transfer, .done)
+        XCTAssertFalse(model.hasPendingTransfers)
+    }
+
+    func testStudioPassesSessionFolderToRoom() {
+        let engine = FakeEngine()
+        let studio = StudioModel(engine: engine, defaults: UserDefaults(suiteName: "room-\(UUID())")!, synthetic: 2)
+        model.open(title: "x")
+        studio.room = model
+        studio.start(now: t0)
+        XCTAssertEqual(factory.host.lastStartDir, studio.sessionDir)
     }
 }

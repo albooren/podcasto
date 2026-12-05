@@ -126,4 +126,31 @@ final class JoinModelTests: XCTestCase {
         XCTAssertTrue(audio.stopped)
         guard case .ended = model.phase else { return XCTFail() }
     }
+
+    func testTransferProgressAndLeaveNeedsConfirmWhilePending() {
+        ready()
+        model.join()
+        factory.guest.next.events = [.admitted]
+        factory.guest.next.transfer = TransferProgress(sessionId: "s1", ackedBytes: 50, totalBytes: 200, done: false, failure: nil)
+        factory.guest.next.pending = true
+        model.tick()
+        XCTAssertEqual(model.transferText, "Host'a gönderiliyor · %25")
+        XCTAssertTrue(model.hasPendingTransfer)
+        XCTAssertFalse(model.leave())
+        XCTAssertTrue(model.confirmLeave)
+        XCTAssertFalse(factory.guest.closed)
+        XCTAssertTrue(model.leave(force: true))
+        XCTAssertTrue(factory.guest.closed)
+    }
+
+    func testTransferDoneText() {
+        ready()
+        model.join()
+        factory.guest.next.events = [.admitted]
+        factory.guest.next.transfer = TransferProgress(sessionId: "s1", ackedBytes: 200, totalBytes: 200, done: true, failure: nil)
+        model.tick()
+        XCTAssertEqual(model.transferText, "Host'a gönderildi ✓")
+        XCTAssertFalse(model.hasPendingTransfer)
+        XCTAssertTrue(model.leave())
+    }
 }

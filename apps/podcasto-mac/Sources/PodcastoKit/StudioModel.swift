@@ -135,7 +135,7 @@ public final class StudioModel: ObservableObject {
                 reason: "Podcasto kayıt yapıyor"
             )
             phase = .recording
-            room?.recordingStarted(sessionId: UUID().uuidString)
+            room?.recordingStarted(sessionId: UUID().uuidString, dir: sessionDir)
         } catch {
             errorMessage = error.localizedDescription
         }

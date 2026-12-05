@@ -6,6 +6,7 @@ import SwiftUI
 struct GuestsPanel: View {
     @ObservedObject var room: RoomModel
     @ObservedObject var studio: StudioModel
+    @State private var confirmClose = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -14,8 +15,11 @@ struct GuestsPanel: View {
                 Spacer()
                 if room.isOpen {
                     Button("Odayı kapat") {
-                        studio.room = nil
-                        room.close()
+                        if room.hasPendingTransfers {
+                            confirmClose = true
+                        } else {
+                            closeRoom()
+                        }
                     }
                     .buttonStyle(.borderless)
                     .disabled(studio.isRecording)
@@ -46,12 +50,23 @@ struct GuestsPanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .panel()
+        .alert("Konuk dosyaları henüz gelmedi", isPresented: $confirmClose) {
+            Button("Vazgeç", role: .cancel) {}
+            Button("Yine de kapat", role: .destructive) { closeRoom() }
+        } message: {
+            Text("Oda kapanırsa aktarım yarım kalır. Konukların kayıtları kendi Mac'lerinde durur.")
+        }
         .task(id: room.isOpen) {
             while room.isOpen, !Task.isCancelled {
                 room.tick(now: Date())
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
+    }
+
+    private func closeRoom() {
+        studio.room = nil
+        room.close()
     }
 
     private var invite: some View {
@@ -97,6 +112,9 @@ private struct GuestRowView: View {
                 Spacer()
                 badge
             }
+            if let transfer = guest.transfer {
+                transferLine(transfer)
+            }
             HStack(spacing: 8) {
                 if guest.badge == .waiting {
                     Button("Kabul") { room.admit(guest.id) }
@@ -125,6 +143,21 @@ private struct GuestRowView: View {
         case .failed(let reason): tag("Kayıt sorunu", Theme.warn).help(reason)
         case .offline(let since):
             tag("Bağlantı koptu · son sinyal \(since.formatted(date: .omitted, time: .standard))", Theme.warn)
+        }
+    }
+
+    @ViewBuilder private func transferLine(_ transfer: GuestRow.Transfer) -> some View {
+        switch transfer {
+        case .receiving(let bytes):
+            Label("Aktarım · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) alındı",
+                  systemImage: "arrow.down.circle")
+                .font(.system(size: 11)).foregroundStyle(Theme.muted)
+        case .done:
+            Label("Teslim alındı ✓", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 11)).foregroundStyle(Theme.ok)
+        case .refused(let reason):
+            Label(reason, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 11)).foregroundStyle(Theme.warn)
         }
     }
 

@@ -40,6 +40,12 @@ struct JoinView: View {
             }
         }
         .onDisappear { join.stopPreview() }
+        .alert("Kayıtların henüz host'a ulaşmadı", isPresented: $join.confirmLeave) {
+            Button("Kal", role: .cancel) {}
+            Button("Yine de ayrıl", role: .destructive) { join.leave(force: true) }
+        } message: {
+            Text("Ayrılırsan gönderim yarım kalır. Dosyalar bu Mac'te durur; host'a elle gönderebilirsin.")
+        }
     }
 
     private var greenRoom: some View {
@@ -100,6 +106,11 @@ struct JoinView: View {
             }
             if let problem = join.recordingProblem {
                 Text(problem).foregroundStyle(Theme.warn)
+            }
+            if let text = join.transferText {
+                Label(text, systemImage: join.transfer?.done == true ? "checkmark.circle.fill" : "arrow.up.circle")
+                    .foregroundStyle(join.transfer?.failure != nil ? Theme.warn
+                        : join.transfer?.done == true ? Theme.ok : Theme.muted)
             }
             HStack(spacing: 8) {
                 Text("Mikrofon").foregroundStyle(Theme.muted).font(.system(size: 12))
