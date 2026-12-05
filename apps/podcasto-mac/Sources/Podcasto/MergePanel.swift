@@ -14,7 +14,8 @@ struct MergePanel: View {
                 Spacer()
                 if merge.isRunning {
                     ProgressView().controlSize(.small)
-                    Text("Hizalanıyor…").foregroundStyle(Theme.muted)
+                    Text(merge.isAbout(dir) ? "Hizalanıyor…" : "Başka bir kayıt birleştiriliyor…")
+                        .foregroundStyle(Theme.muted)
                 }
                 Button(isDone ? "Yeniden birleştir" : "Birleştir") {
                     Task { await merge.run(dir: dir) }
@@ -29,9 +30,9 @@ struct MergePanel: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Theme.warn)
             }
-            switch merge.state {
+            switch merge.state(for: dir) {
             case .done(let report):
-                ForEach(merge.lines, id: \.self) { line in
+                ForEach(merge.lines(for: dir), id: \.self) { line in
                     Text(line).font(.system(size: 12, design: .monospaced))
                 }
                 if let loudness = merge.loudnessText {
@@ -59,11 +60,10 @@ struct MergePanel: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .panel()
-        .task(id: dir) { merge.reset() }
     }
 
     private var isDone: Bool {
-        if case .done = merge.state { return true }
+        if case .done = merge.state(for: dir) { return true }
         return false
     }
 }

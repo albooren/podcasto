@@ -16,6 +16,8 @@ public final class MergeModel: ObservableObject {
     public static let lufsChoices: [Double] = [-14, -16, -19, -23]
 
     @Published public private(set) var state: State = .idle
+    /// The take `state` is about; panels for other takes show `.idle`.
+    @Published public private(set) var dir: URL?
     @Published public var lufsTarget: Double {
         didSet { defaults.set(lufsTarget, forKey: Self.lufsKey) }
     }
@@ -38,6 +40,7 @@ public final class MergeModel: ObservableObject {
     /// Merges the take in `dir` into `dir/teslim/`.
     public func run(dir: URL) async {
         guard !isRunning else { return }
+        self.dir = dir
         state = .running
         let (api, lufs, peak) = (api, lufsTarget, truePeakTarget)
         let result = await Task.detached {
@@ -49,10 +52,15 @@ public final class MergeModel: ObservableObject {
         }
     }
 
-    /// Back to the start, for the next take.
-    public func reset() {
-        if !isRunning { state = .idle }
+    /// True when `state` is about the take in `dir`.
+    public func isAbout(_ dir: URL) -> Bool {
+        self.dir?.standardizedFileURL.path == dir.standardizedFileURL.path
     }
+
+    /// The merge state as the panel of the take in `dir` shows it.
+    public func state(for dir: URL) -> State { isAbout(dir) ? state : .idle }
+
+    public func lines(for dir: URL) -> [String] { isAbout(dir) ? lines : [] }
 
     public var lines: [String] {
         guard case .done(let report) = state else { return [] }

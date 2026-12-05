@@ -3,82 +3,81 @@ import AVFoundation
 import PodcastoKit
 import SwiftUI
 
-struct StudioView: View {
+/// The "Stüdyo" page: inputs, cameras, take health, markers, and the take's summary.
+struct StudioPage: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var room: RoomModel
     @ObservedObject var merge: MergeModel
+    @ObservedObject var nav: NavigationModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            HeaderBar(model: model)
-            Divider().overlay(.black)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if !model.interrupted.isEmpty, !model.isRecording {
-                        RecoveryBanner(model: model)
-                    }
-                    if let message = model.errorMessage {
-                        MessageRow(text: message, color: Theme.warn, systemImage: "exclamationmark.triangle.fill") {
-                            model.errorMessage = nil
-                        }
-                    }
-                    if let notice = model.notice {
-                        MessageRow(text: notice, color: Theme.ok, systemImage: "checkmark.circle.fill", dismiss: nil)
-                    }
-                    if case .finished(let summary) = model.phase {
-                        SummaryCard(model: model, summary: summary)
-                        MergePanel(merge: merge, dir: URL(fileURLWithPath: summary.dir, isDirectory: true),
-                                   pendingNames: room.pendingTransferNames)
-                    }
-                    HStack(alignment: .top, spacing: 14) {
-                        ChannelsPanel(model: model)
-                            .frame(maxWidth: .infinity)
-                        VStack(spacing: 14) {
-                            if model.isRecording {
-                                ForEach(Array(model.previewSessions.enumerated()), id: \.offset) { _, session in
-                                    CameraPreview(session: session)
-                                        .frame(height: 158)
-                                        .background(.black)
-                                        .clipShape(RoundedRectangle(cornerRadius: 8))
-                                        .accessibilityLabel("Kamera önizlemesi")
-                                }
-                            }
-                            GuestsPanel(room: room, studio: model)
-                            HealthPanel(model: model)
-                            MarkersPanel(model: model)
-                        }
-                        .frame(width: 280)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                if !model.interrupted.isEmpty, !model.isRecording {
+                    RecoveryBanner(model: model)
+                }
+                if let message = model.errorMessage {
+                    MessageRow(text: message, color: Theme.warn, systemImage: "exclamationmark.triangle.fill") {
+                        model.errorMessage = nil
                     }
                 }
-                .padding(16)
+                if let notice = model.notice {
+                    MessageRow(text: notice, color: Theme.ok, systemImage: "checkmark.circle.fill", dismiss: nil)
+                }
+                if case .finished(let summary) = model.phase {
+                    SummaryCard(model: model, summary: summary)
+                    MergePanel(merge: merge, dir: URL(fileURLWithPath: summary.dir, isDirectory: true),
+                               pendingNames: room.pendingTransferNames)
+                }
+                HStack(alignment: .top, spacing: 14) {
+                    ChannelsPanel(model: model)
+                        .frame(maxWidth: .infinity)
+                    VStack(spacing: 14) {
+                        if model.isRecording {
+                            ForEach(Array(model.previewSessions.enumerated()), id: \.offset) { _, session in
+                                CameraPreview(session: session)
+                                    .frame(height: 158)
+                                    .background(.black)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                                    .accessibilityLabel("Kamera önizlemesi")
+                            }
+                        }
+                        if room.isOpen {
+                            GuestSummary(room: room) { nav.page = .invite }
+                        }
+                        HealthPanel(model: model)
+                        if model.isRecording || !model.markers.isEmpty {
+                            MarkersPanel(model: model)
+                        }
+                    }
+                    .frame(width: 280)
+                }
             }
-        }
-        .background(Theme.window)
-        .foregroundStyle(Theme.text)
-        .preferredColorScheme(.dark)
-        .task {
-            if PodcastoApp.syntheticChannels == nil, AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined {
-                // Ask before the first recording: while the system prompt is open the input
-                // only delivers silence, which the recorder would report as a failure.
-                _ = await AVCaptureDevice.requestAccess(for: .audio)
-            }
-            model.refreshDevices()
-            model.scanInterrupted()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            // A newly connected interface shows up when the user comes back to the app.
-            if !model.isRecording { model.refreshDevices() }
-        }
-        .task(id: model.isRecording) {
-            while model.isRecording, !Task.isCancelled {
-                model.tick(now: Date())
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+            .padding(16)
         }
     }
 }
 
-private struct HeaderBar: View {
+/// The open room in one line on the studio page; the controls are on the guests page.
+private struct GuestSummary: View {
+    @ObservedObject var room: RoomModel
+    let open: () -> Void
+
+    var body: some View {
+        let waiting = room.guests.filter { $0.badge == .waiting }.count
+        let inRoom = room.guests.count - waiting
+        VStack(alignment: .leading, spacing: 8) {
+            SectionTitle(text: "Konuklar")
+            Text(waiting > 0 ? "\(inRoom) konuk odada · \(waiting) bekliyor" : "\(inRoom) konuk odada")
+                .foregroundStyle(waiting > 0 ? Theme.warn : Theme.text)
+            Button("Konukları yönet", action: open).buttonStyle(.borderless)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .panel()
+    }
+}
+
+struct HeaderBar: View {
     @ObservedObject var model: StudioModel
     @State private var showLayout = false
 
@@ -213,7 +212,7 @@ struct HoldToStopButton: View {
     }
 }
 
-private struct MessageRow: View {
+struct MessageRow: View {
     let text: String
     let color: Color
     let systemImage: String

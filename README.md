@@ -109,14 +109,20 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 ## Stüdyo uygulaması
 
 ```
-┌ Bölüm 42: Konuk ────────── 00:42:17  ● Kayıtta · 2 kanal  [İşaret] [■ Durdurmak için basılı tut] ┐
-│ GİRİŞ                       MOTIV Mix · 2 kanal  │  KAYIT SAĞLIĞI                                │
-│ Kanal 1  [Sen   ]  ████████████████▌      −12 dB │  ● Disk          3 sa 10 dk yer var           │
-│ Kanal 2  [Çağrı ]  ███████████▌           −20 dB │  ● Kayıp örnek   0                            │
-│                                                  │  ● Boşluk        0 · Aygıt kesintisi 0        │
-│                                                  │  İŞARETLER  00:12:04 Güzel an                 │
-└──────────────────────────────────────────────────────────────────────────────────────────────────┘
+┌────────────────┬ Bölüm 42: Konuk ──── 00:42:17  ● Kayıtta · 2 kanal  [İşaret] [■ Basılı tut] ┐
+│ ● Stüdyo       │ GİRİŞ                MOTIV Mix · 2 kanal  │  KAYIT SAĞLIĞI                │
+│   Konuk davet │ ☑ Kanal 1  [Sen  ]  ████████████▌  −12 dB │  ● Disk   3 sa 10 dk yer var  │
+│   Davete katıl │ ☑ Kanal 2  [Çağrı]  █████████▌     −20 dB │  ● Kayıp örnek 0              │
+│   Kayıtlar   1 │                                           │  İŞARETLER 00:12:04 Güzel an  │
+│ Ayarlar        │                                           │                               │
+└────────────────┴──────────────────────────────────────────────────────────────────────────┘
 ```
+
+Soldaki kenar çubuğunda dört sayfa var; üstteki kayıt başlığı ve düğmeleri her sayfada görünür:
+- **Stüdyo:** girişler, kameralar, kayıt sağlığı, işaretler; kayıt bitince özet ve birleştirme. Oda açıksa konukların kısa özeti de burada görünür.
+- **Konuk davet et:** oda, davet bağlantısı ve konuk kontrolleri.
+- **Davete katıl:** başka bir host'un oturumuna konuk olarak katılma. Oturum sürerken başka sayfaya geçmek görüşmeyi ve kaydı etkilemez.
+- **Kayıtlar:** kayıt klasöründeki bütün kayıtlar, en yenisi üstte, durumlarıyla: *Yarım kaldı* (**Onar**), *Kayıt tamam* (**Birleştir**), *Birleştirildi*, *Kayıt başarısız*. Kenar çubuğundaki sayı yarım kalan kayıtları gösterir.
 
 1. Bölüm adını yazın, giriş aygıtını seçin, kanallara ad verin (ör. "Sen", "Çağrı"). Kaydetmek istemediğiniz kanalların kutusunu kaldırın; örneğin Scarlett 2i2 4th Gen 4 kanal gösterir, ikisi bilgisayar sesinin geri döngüsüdür (loopback). Seçim her aygıt için hatırlanır; kaydedilen dosyalar kanal numarasını korur (`track-01-…`, `track-03-…`).
 2. **Kaydı başlat** (⌘R). Üstteki kırmızı ışık yalnızca kayıt sürerken yanar.
@@ -126,7 +132,7 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 
 - **Kayıt yeri:** `~/Music/Podcasto/<tarih saat> <bölüm adı>/`. Ayarlar'dan (⌘,) değiştirilebilir. Klasörün içeriği CLI ile aynıdır, bkz. [Oturum klasörü](#oturum-klasörü).
 - **Kayıt sağlığı:** Kalan disk süresi (30 dakikanın altında sarı), kayıp örnekler, boşluklar ve aygıt kesintileri canlı gösterilir. Kayıt kendiliğinden durursa (izin yok, sessizlik, aygıt çıkarıldı, 4 GiB sınırı) nedeni yazılır; başarısız bir kayıt asla "tamamlandı" görünmez.
-- **Yarım kalan kayıtlar:** Uygulama ya da Mac kayıt sırasında kapanırsa, sonraki açılışta bu kayıtlar listelenir ve **Onar** ile kurtarılır (`podcasto repair` ile aynı işlem).
+- **Yarım kalan kayıtlar:** Uygulama ya da Mac kayıt sırasında kapanırsa, sonraki açılışta bu kayıtlar Stüdyo'da ve **Kayıtlar** sayfasında listelenir ve **Onar** ile kurtarılır (`podcasto repair` ile aynı işlem).
 - **Çıkış:** Kayıt sürerken çıkmak onay ister ve kaydı düzgün kapatır. Pencereyi kapatmak kaydı durdurmaz.
 - **Mikrofonsuz deneme:** `PODCASTO_SYNTHETIC=2 /Applications/Podcasto.app/Contents/MacOS/Podcasto` iki kanallı test sesiyle açar.
 
@@ -136,7 +142,7 @@ Uzaktaki konuklar oturuma **yalnızca Podcasto uygulamasıyla** katılır (taray
 
 **Host:**
 
-1. Stüdyoda **Konuklar → Oda aç**. Oda bir davet bağlantısı üretir (`podcasto://join?…`); **Kopyala** ile konuklara gönderin.
+1. **Konuk davet et** sayfasında **Oda aç**. Oda bir davet bağlantısı üretir (`podcasto://join?…`); **Kopyala** ile konuklara gönderin.
 2. Bağlantıdaki adres varsayılan olarak bu Mac'in yerel ağ adresidir. Konuk başka bir ağdaysa adres alanına Tailscale adresinizi ya da yönlendirdiğiniz genel `ip:port` değerini yazıp **Uygula**'ya basın.
 3. Bağlanan konuk **Beklemede** görünür. **Kabul** edilmeden ne duyar ne duyulur; **Reddet** onu geri çevirir.
 4. **Kaydı başlat** kabul edilmiş tüm konuklarda yerel kaydı da başlatır, durdurmak hepsini durdurur, **⌘M** işaretleri konukların kaydına da yazılır.
@@ -145,7 +151,7 @@ Uzaktaki konuklar oturuma **yalnızca Podcasto uygulamasıyla** katılır (taray
 
 **Konuk:**
 
-1. Bağlantıya tıklayın ya da **Dosya → Davete katıl… (⌘J)** penceresine yapıştırın.
+1. Bağlantıya tıklayın ya da **Davete katıl** sayfasına (⌘J) yapıştırın.
 2. Adınızı yazın, kayıt mikrofonunu seçin, seviye çubuğundan sesinizi kontrol edin, kulaklık takın.
 3. Onay kutusunu işaretleyin: *"Sesin bu cihazda kaydedilir ve oturum sonunda host'a gönderilir."* İşaretlenmeden katılınamaz.
 4. Host kabul edince görüşme başlar. Host kaydı başlatınca kayıt bu Mac'te `<tarih saat> <bölüm adı> (konuk)/` klasörüne yazılır.
