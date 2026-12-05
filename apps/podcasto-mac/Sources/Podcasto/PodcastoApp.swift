@@ -120,6 +120,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             while !Task.isCancelled {
                 if studio.isRecording { studio.tick(now: Date()) }
                 if room.isOpen { room.tick(now: Date()) }
+                if studio.isRecording {
+                    studio.recordHistory(guests: room.guests.filter { $0.badge != .waiting }.map { ($0.name, $0.level) })
+                }
                 join.tick()
                 try? await Task.sleep(for: .milliseconds(50))
             }

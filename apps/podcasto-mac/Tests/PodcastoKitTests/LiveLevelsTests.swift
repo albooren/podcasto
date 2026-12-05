@@ -89,3 +89,30 @@ final class GuestLevelTests: XCTestCase {
         XCTAssertEqual(model.guests.first?.level, 0)
     }
 }
+
+@MainActor
+final class TakeHistoryTests: XCTestCase {
+    func testHistoryFollowsTheTakeWithChannelsThenGuests() {
+        let engine = FakeEngine()
+        let model = StudioModel(engine: engine, defaults: UserDefaults(suiteName: "hist-\(UUID())")!, synthetic: 2)
+        model.sessionsRoot = FileManager.default.temporaryDirectory.appendingPathComponent("hist-\(UUID())")
+        model.labels = ["Sen", ""]
+        model.recordHistory(guests: [(name: "Mert", level: 0.5)])
+        XCTAssertTrue(model.history.lanes.isEmpty, "nothing before the take")
+        model.start(now: Date())
+        engine.session.statuses = [FakeSession.status(frames: 96_000, levels: [1.0, 0.0])]
+        model.tick(now: Date())
+        model.recordHistory(guests: [(name: "Mert", level: 0.5)])
+        XCTAssertEqual(model.history.lanes.map(\.name), ["Sen", "Kanal 2", "Mert"])
+        XCTAssertEqual(model.history.lanes[2].values.last ?? 0, LevelScale.fraction(peak: 0.5), accuracy: 0.001)
+        try? FileManager.default.removeItem(at: model.sessionsRoot)
+    }
+
+    func testLevelScaleMapsDecibelsToTheMeter() {
+        XCTAssertEqual(LevelScale.fraction(dB: 0), 1)
+        XCTAssertEqual(LevelScale.fraction(dB: -60), 0)
+        XCTAssertEqual(LevelScale.fraction(dB: -90), 0)
+        XCTAssertEqual(LevelScale.fraction(peak: 0.5), LevelScale.fraction(dB: 20 * log10(0.5)), accuracy: 0.0001)
+        XCTAssertEqual(LevelScale.fraction(peak: 0), 0)
+    }
+}

@@ -39,6 +39,8 @@ public final class StudioModel: ObservableObject {
     @Published public private(set) var meters: [MeterReading] = []
     @Published public private(set) var status: RecorderStatus?
     @Published public private(set) var markers: [MarkerInfo] = []
+    /// The take's last five minutes, a lane per channel and per guest.
+    @Published public private(set) var history = LevelHistory()
     @Published public private(set) var sessionDir: URL?
     @Published public private(set) var recordingDevice = ""
     @Published public private(set) var interrupted: [SessionInfo] = []
@@ -311,6 +313,7 @@ public final class StudioModel: ObservableObject {
             ballistics = Array(repeating: MeterBallistics(), count: info.channels)
             meters = Array(repeating: MeterReading(), count: info.channels)
             markers = []
+            history.reset()
             status = nil
             lastTick = now
             activity = ProcessInfo.processInfo.beginActivity(
@@ -336,6 +339,21 @@ public final class StudioModel: ObservableObject {
     }
 
     /// Polls the recorder (call ~20 times a second while recording).
+    /// The channel's name for people: its label, else "Kanal N".
+    public func channelTitle(_ index: Int) -> String {
+        let label = index < labels.count ? labels[index].trimmingCharacters(in: .whitespaces) : ""
+        return label.isEmpty ? "Kanal \(index + 1)" : label
+    }
+
+    /// Adds this moment to `history`: this Mac's channels, then the guests' live levels
+    /// (linear peaks). Called on every poll while the take runs.
+    public func recordHistory(guests: [(name: String, level: Float)]) {
+        guard phase == .recording, let s = status else { return }
+        let channels = meters.indices.map { (name: channelTitle($0), level: LevelScale.fraction(dB: meters[$0].level)) }
+        let others = guests.map { (name: $0.name, level: LevelScale.fraction(peak: $0.level)) }
+        history.push(channels + others, at: Double(s.timelineFrames) / Double(sampleRate))
+    }
+
     public func tick(now: Date) {
         guard phase == .recording, let session else { return }
         let dt = lastTick.map { max(0, now.timeIntervalSince($0)) } ?? 0

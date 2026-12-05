@@ -76,3 +76,15 @@ public struct Peer: Identifiable, Equatable, Sendable {
     /// The host's participant id in the room (`HOST_ID` in crates/room/src/host.rs).
     public static let hostId: UInt32 = 0
 }
+
+/// How far along a level meter a level sits: 0 at `MeterBallistics.floor` (−60 dBFS), 1 at 0 dBFS.
+public enum LevelScale {
+    public static func fraction(dB: Float) -> Float {
+        min(1, max(0, (dB - MeterBallistics.floor) / -MeterBallistics.floor))
+    }
+
+    /// From a linear sample peak (0…1).
+    public static func fraction(peak: Float) -> Float {
+        peak > 0 ? fraction(dB: 20 * log10(peak)) : 0
+    }
+}
