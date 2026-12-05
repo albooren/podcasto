@@ -244,6 +244,7 @@ fn repair(dir: &Path) -> Result<ExitCode> {
         dir.display()
     );
     let mut min_frames = u64::MAX;
+    let mut any_changed = false;
     for file in &files {
         let report = repair_wav(file)?;
         let name = file.file_name().map_or_else(
@@ -259,15 +260,24 @@ fn repair(dir: &Path) -> Result<ExitCode> {
             println!("{name}: ok");
         }
         min_frames = min_frames.min(report.recovered_frames);
+        any_changed |= report.changed;
     }
     if dir.join(MANIFEST_FILE).exists() {
         let mut manifest = SessionManifest::read(dir)?;
         if manifest.state == SessionState::Recording {
-            manifest.state = SessionState::Failed;
-            manifest.stop_reason = Some(RECOVERED_REASON.to_string());
             manifest.frames_written = min_frames;
+            if any_changed {
+                // Stale headers: the recorder was killed before it could finalize.
+                manifest.state = SessionState::Failed;
+                manifest.stop_reason = Some(RECOVERED_REASON.to_string());
+                println!("session.json: marked failed ({RECOVERED_REASON})");
+            } else {
+                // Every track was finalized; only the last manifest write was lost.
+                manifest.state = SessionState::Finished;
+                manifest.stop_reason = None;
+                println!("session.json: tracks were complete, marked finished");
+            }
             manifest.write_atomic(dir)?;
-            println!("session.json: marked failed ({RECOVERED_REASON})");
         }
     }
     Ok(ExitCode::SUCCESS)

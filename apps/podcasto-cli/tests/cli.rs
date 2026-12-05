@@ -191,3 +191,27 @@ fn invalid_duration_is_rejected_before_any_file() {
         assert!(!dir.exists(), "{bad} created the session dir");
     }
 }
+
+#[test]
+fn repair_marks_complete_tracks_finished_not_failed() {
+    // A finalized session whose last session.json write failed still says "recording".
+    let tmp = temp_dir();
+    let dir = tmp.path().join("stale manifest");
+    let rec = bin()
+        .args(["record", "--synthetic", "1", "--duration", "1", "--out"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(rec.status.success(), "{}", text(&rec));
+    let path = dir.join("session.json");
+    let json = std::fs::read_to_string(&path)
+        .unwrap()
+        .replace(r#""state": "finished""#, r#""state": "recording""#);
+    std::fs::write(&path, json).unwrap();
+
+    let out = bin().arg("repair").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let m = manifest(&dir);
+    assert_eq!(m["state"], "finished", "{}", text(&out));
+    assert!(m["stop_reason"].is_null());
+}
