@@ -42,6 +42,11 @@ struct MergePanel: View {
                         .font(.system(size: 11))
                         .foregroundStyle(Theme.warn)
                 }
+                if report.timeline != nil {
+                    Text("proje.fcpxml: izler ve görüntüler tek zaman çizgisinde (Final Cut Pro, DaVinci Resolve). Görüntü dosyaları yerinde kalır; oturum klasörünü taşımayın.")
+                        .font(.system(size: 11)).foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Button("Teslim klasörünü göster") { reveal(URL(fileURLWithPath: report.dir)) }
             case .failed(let message):
                 Label(message, systemImage: "exclamationmark.octagon.fill").foregroundStyle(Theme.warn)

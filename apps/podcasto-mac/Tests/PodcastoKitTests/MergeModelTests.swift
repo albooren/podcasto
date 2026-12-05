@@ -66,3 +66,24 @@ final class MergeModelTests: XCTestCase {
                        "Henüz gelmeyen konuk dosyaları: Deniz, Mert. Şimdi birleştirirsen pakete girmezler; geldiklerinde yeniden birleştirebilirsin.")
     }
 }
+
+@MainActor
+final class MergeVideoLineTests: XCTestCase {
+    func testVideoLines() {
+        XCTAssertEqual(MergeModel.videoLine(MergeVideo(person: "Deniz", camera: "FaceTime", segments: 3, startS: 1.5,
+                                                       state: "finished")),
+                       "Deniz görüntüsü · 3 bölüm · 0:01,5'ten başlıyor")
+        XCTAssertEqual(MergeModel.videoLine(MergeVideo(person: "Mert", camera: "", segments: 0, startS: 0,
+                                                       state: "stopped")),
+                       "Mert görüntüsü · bölüm yok")
+    }
+
+    func testReportWithoutVideoStillDecodes() throws {
+        let json = #"{"dir":"/t","length_s":1,"sources":[],"problems":[],"loudness":{"gain_db":0,"limited_by_peak":false,"lufs_after":null,"true_peak_after_db":null},"lufs_target":-16,"true_peak_target":-1}"#
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        let r = try d.decode(MergeReport.self, from: Data(json.utf8))
+        XCTAssertEqual(r.video, [])
+        XCTAssertNil(r.timeline)
+    }
+}

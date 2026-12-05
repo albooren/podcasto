@@ -6,9 +6,11 @@
 //! and drift on the host's timeline; guest tracks are resampled onto it.
 
 pub mod align;
+pub mod fcpxml;
 pub mod fit;
 pub mod loudness;
 mod package;
 pub mod resample;
+pub mod video;
 
 pub use package::{MergeError, Options, Report, SourceReport, merge};

@@ -401,3 +401,153 @@ fn large_negative_offset_skips_ahead_correctly() {
         y[500]
     );
 }
+
+fn video_json(dir: &Path, first_ns: u64, frames: u64, state: &str) {
+    let json = serde_json::json!({
+        "camera": "FaceTime", "width": 1920, "height": 1080, "fps": 30.0, "codec": "hevc",
+        "state": state, "reason": null, "deleted_segments": 0,
+        "segments": [{ "file": "video-01-000.mov", "first_frame_ns": first_ns,
+                       "last_frame_ns": first_ns + (frames - 1) * 33_333_333, "frames": frames, "dropped": 0 }]
+    });
+    fs::write(dir.join("video.json"), serde_json::to_vec(&json).unwrap()).unwrap();
+    fs::write(dir.join("video-01-000.mov"), b"not really a movie").unwrap();
+}
+
+fn video_take(root: &Path) -> SessionManifest {
+    let mut host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    host.video = true;
+    session(root, &host, &vec![0.1; 10 * 48_000]);
+    video_json(root, T0 + 2_000_000_000, 90, "finished");
+    let mut g = guest(10 * 48_000, 1.5, 0.0, 5, 1_000_000);
+    g.video = true;
+    add_guest(root, "01 Deniz", &g, &vec![0.2; 10 * 48_000]);
+    video_json(&root.join("konuklar/01 Deniz"), G0, 150, "finished");
+    host
+}
+
+fn times(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for attr in ["offset=\"", "duration=\"", "start=\""] {
+        for part in xml.split(attr).skip(1) {
+            out.push(part.split('"').next().unwrap().to_string());
+        }
+    }
+    out
+}
+
+#[test]
+fn video_segments_land_on_the_host_timeline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s ş");
+    video_take(&root);
+    let report = merge(&root, &Options::default()).unwrap();
+    let starts: Vec<(String, f64)> = report
+        .video
+        .iter()
+        .map(|v| (v.person.clone(), v.start_s))
+        .collect();
+    assert_eq!(starts.len(), 2, "{report:?}");
+    assert!(
+        (starts[0].1 - 2.0).abs() < 0.001 && starts[0].0 == "Sen",
+        "{starts:?}"
+    );
+    assert!(
+        (starts[1].1 - 1.5).abs() < 0.001 && starts[1].0 == "Deniz",
+        "{starts:?}"
+    );
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(xml.contains("offset=\"60/30s\""), "{xml}");
+    assert!(xml.contains("offset=\"45/30s\""), "{xml}");
+    assert!(xml.contains("duration=\"90/30s\""), "{xml}");
+    for t in times(&xml) {
+        assert!(
+            t == "0s" || t.ends_with("/30s") && t[..t.len() - 4].parse::<u64>().is_ok(),
+            "{t}"
+        );
+    }
+    assert!(
+        xml.contains("konuklar/01%20Deniz/video-01-000.mov"),
+        "{xml}"
+    );
+    assert!(xml.contains("s%20%C5%9F/teslim/01%20Sen.wav"), "{xml}");
+    if Path::new("/usr/bin/xmllint").exists() {
+        let ok = std::process::Command::new("/usr/bin/xmllint")
+            .args(["--noout"])
+            .arg(root.join("teslim/proje.fcpxml"))
+            .status()
+            .unwrap();
+        assert!(ok.success());
+    }
+}
+
+#[test]
+fn promised_video_that_never_came_is_listed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    fs::remove_file(root.join("konuklar/01 Deniz/video.json")).unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p == "Deniz: görüntü henüz gelmedi; zaman çizgisine girmedi."),
+        "{:?}",
+        report.problems
+    );
+    assert_eq!(report.video.len(), 1);
+}
+
+#[test]
+fn stopped_video_says_why() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    let dir = root.join("konuklar/01 Deniz");
+    fs::write(
+        dir.join("video.json"),
+        r#"{"camera":"","width":0,"height":0,"fps":0,"codec":"h264","state":"stopped","reason":"Kamera izni yok.","deleted_segments":0,"segments":[]}"#,
+    )
+    .unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p == "Deniz: görüntü kaydı yok ya da yarım: Kamera izni yok."),
+        "{:?}",
+        report.problems
+    );
+}
+
+#[test]
+fn audio_only_take_still_gets_a_timeline() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    session(
+        &root,
+        &manifest("Sen", 48_000, anchors(T0, 1, 0.0)),
+        &vec![0.0; 48_000],
+    );
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(report.video.is_empty());
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(
+        xml.contains("01%20Sen.wav") && !xml.contains("hasVideo"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn video_starting_before_the_take_is_trimmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    video_json(&root, T0 - 1_000_000_000, 90, "finished");
+    merge(&root, &Options::default()).unwrap();
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(
+        xml.contains("start=\"30/30s\" duration=\"60/30s\""),
+        "{xml}"
+    );
+}

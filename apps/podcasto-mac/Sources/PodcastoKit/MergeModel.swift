@@ -56,7 +56,16 @@ public final class MergeModel: ObservableObject {
 
     public var lines: [String] {
         guard case .done(let report) = state else { return [] }
-        return report.sources.map(Self.line)
+        return report.sources.map(Self.line) + report.video.map(Self.videoLine)
+    }
+
+    /// "Deniz görüntüsü · 3 bölüm · 0:01,5'ten başlıyor".
+    public nonisolated static func videoLine(_ v: MergeVideo) -> String {
+        guard v.segments > 0 else { return "\(v.person) görüntüsü · bölüm yok" }
+        let minutes = Int(v.startS) / 60
+        let seconds = v.startS - Double(minutes * 60)
+        let start = "\(minutes):" + (seconds < 10 ? "0" : "") + decimal(seconds, 1)
+        return "\(v.person) görüntüsü · \(v.segments) bölüm · \(start)'ten başlıyor"
     }
 
     public var loudnessText: String? {
