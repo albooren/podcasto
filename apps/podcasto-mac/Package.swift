@@ -7,6 +7,10 @@ let ffiLibDir = Context.packageDirectory + "/../../target/podcasto-ffi"
 let package = Package(
     name: "Podcasto",
     platforms: [.macOS(.v14)],
+    dependencies: [
+        // Automatic updates; scripts/bundle-app.sh embeds Sparkle.framework in Contents/Frameworks.
+        .package(url: "https://github.com/sparkle-project/Sparkle", from: "2.9.0"),
+    ],
     targets: [
         .target(
             name: "CPodcasto",
@@ -24,8 +28,12 @@ let package = Package(
         .target(name: "PodcastoKit", dependencies: ["CPodcasto"]),
         .executableTarget(
             name: "Podcasto",
-            dependencies: ["PodcastoKit"],
-            linkerSettings: [.linkedFramework("AppKit"), .linkedFramework("SwiftUI")]
+            dependencies: ["PodcastoKit", .product(name: "Sparkle", package: "Sparkle")],
+            linkerSettings: [
+                .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
+                .linkedFramework("AppKit"),
+                .linkedFramework("SwiftUI"),
+            ]
         ),
         .testTarget(name: "PodcastoKitTests", dependencies: ["PodcastoKit"]),
     ]

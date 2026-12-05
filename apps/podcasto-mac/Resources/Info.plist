@@ -45,6 +45,16 @@
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Podcasto, görüntü kaydını açtığınızda kameranızı bu Mac'te yerel olarak kaydeder.</string>
+	<key>SUAutomaticallyUpdate</key>
+	<true/>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/albooren/podcasto/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>DZeDpEq3UGfe3Bv3yrGuogkMoYxGATyuAa4Ka8egOtI=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Podcasto, mikrofonunuzun veya ses kartınızın her kanalını ayrı bir dosyaya kaydeder.</string>
 </dict>

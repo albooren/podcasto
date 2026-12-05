@@ -73,6 +73,11 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 1. DMG'yi açın ve **Podcasto**'yu **Applications** klasörüne sürükleyin.
 2. Podcasto'yu açın. İlk açılışta macOS mikrofon izni ister.
 
+**Güncellemeler kendiliğinden gelir** (v0.3.0'dan itibaren; önceki sürümlerden bir kez elle güncelleyin):
+- Podcasto yeni sürümü günde bir denetler ve arka planda indirir. İndirilen sürüm, imzası (EdDSA ve Developer ID) doğrulanınca uygulamadan çıkışta kurulur.
+- Kayıt, görüşme, açık oda, konuk dosyası aktarımı ya da birleştirme sürerken güncelleme denetlenmez ve indirilmez. Bu sırada kaçan denetim, uygulama boşa çıkınca yapılır.
+- **Podcasto → Güncellemeleri denetle…** ile elle denetlenir. Otomatik güncelleme Ayarlar'dan (⌘,) kapatılabilir.
+
 > v0.1.0 sürümünün DMG'si yalnızca komut satırı aracını içerir; uygulama sonraki sürümle gelir.
 
 Komut satırı aracı uygulamanın içindedir. `PATH`'e eklemek için:
@@ -530,12 +535,15 @@ docs/superpowers/plans/       uygulama planı
 4. **Uygulama onayı:** Uygulama Apple'a onaya gönderilir (`notarytool`) ve onay damgası uygulamaya işlenir (`stapler`).
 5. **DMG:** `Podcasto.app`, `Applications` kısayolu ve Podcasto birim ikonuyla DMG oluşturulur, imzalanır, onaya gönderilir ve damgalanır.
 6. **Doğrulama:** Gatekeeper değerlendirmesi çalışır ve SHA-256 özeti yazılır.
+7. **Güncelleme beslemesi:** Sparkle'ın `generate_appcast` aracı DMG'yi Keychain'deki `podcasto` EdDSA anahtarıyla imzalar ve `dist/appcast.xml` dosyasını yazar. Anahtar bir kez `generate_keys --account podcasto` ile oluşturulur; açık anahtarı `Info.plist`'teki `SUPublicEDKey`'dir.
+
+Yüklü uygulamalar `releases/latest/download/appcast.xml` adresini okur. Bu yüzden `appcast.xml` GitHub sürümüne DMG ile birlikte eklenmeli ve sürüm **ön sürüm olarak değil** normal sürüm olarak yayınlanmalıdır; GitHub'ın "son sürüm" adresi ön sürümleri atlar.
 
 ```sh
 DEVELOPER_ID="Developer ID Application: Ad Soyad (TEAMID)" \
 NOTARY_PROFILE=<xcrun notarytool store-credentials ile kaydettiğiniz profil> \
 scripts/release.sh
-# Çıktı: dist/Podcasto-<sürüm>.dmg ve .sha256
+# Çıktı: dist/Podcasto-<sürüm>.dmg, .sha256 ve dist/appcast.xml
 ```
 
 Bunun için bir Apple Developer Program üyeliği, Keychain'de "Developer ID Application" sertifikası ve bir notarytool profili gerekir.

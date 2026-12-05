@@ -6,7 +6,9 @@
 #   NOTARY_PROFILE=<profile from `xcrun notarytool store-credentials`> \
 #   scripts/release.sh
 #
-# Output: dist/Podcasto-<version>.dmg and its .sha256
+# Output: dist/Podcasto-<version>.dmg, its .sha256 and dist/appcast.xml (automatic updates).
+# The appcast is signed with the "podcasto" EdDSA key in this Mac's Keychain
+# (created once with: generate_keys --account podcasto).
 set -euo pipefail
 
 : "${DEVELOPER_ID:?Set DEVELOPER_ID to your 'Developer ID Application: …' identity}"
@@ -32,7 +34,7 @@ notarize() {
 }
 
 echo "==> Building and signing Podcasto.app (Developer ID, hardened runtime, secure timestamp)"
-SIGN_IDENTITY="${DEVELOPER_ID}" SIGN_TIMESTAMP=1 "${ROOT}/scripts/bundle-app.sh"
+SIGN_IDENTITY="${DEVELOPER_ID}" SIGN_TIMESTAMP=1 RELEASE_BUILD=1 "${ROOT}/scripts/bundle-app.sh"
 for code in "${APP}" "${APP}/Contents/Helpers/podcasto"; do
     TEAM_ID="$(codesign -dvv "${code}" 2>&1 | sed -n 's/^TeamIdentifier=//p')"
     if [[ -z "${TEAM_ID}" || "${TEAM_ID}" == "not set" ]]; then
@@ -72,4 +74,21 @@ spctl --assess --type open --context context:primary-signature --verbose=2 "${DM
 # Bare file name, so `shasum -c` works wherever the two files are downloaded.
 (cd "${DIST}" && shasum -a 256 "${NAME}.dmg" | tee "${NAME}.dmg.sha256")
 
-echo "Done: ${DMG}"
+# Installed copies read releases/latest/download/appcast.xml: attach appcast.xml to the
+# GitHub release, and publish it as a normal release (GitHub's "latest" skips pre-releases).
+echo "==> Writing the update feed (Sparkle appcast, EdDSA-signed)"
+APPCAST_DIR="${WORK}/appcast"
+mkdir -p "${APPCAST_DIR}"
+cp "${DMG}" "${APPCAST_DIR}/"
+"${ROOT}/apps/podcasto-mac/.build/artifacts/sparkle/Sparkle/bin/generate_appcast" \
+    --account podcasto \
+    --download-url-prefix "https://github.com/albooren/podcasto/releases/download/v${VERSION}/" \
+    --link "https://github.com/albooren/podcasto/releases/tag/v${VERSION}" \
+    "${APPCAST_DIR}"
+cp "${APPCAST_DIR}/appcast.xml" "${DIST}/appcast.xml"
+grep -q "sparkle:edSignature" "${DIST}/appcast.xml" \
+    || { echo "error: appcast.xml has no EdDSA signature" >&2; exit 1; }
+
+echo "Done: ${DMG} + ${DIST}/appcast.xml"
+echo "Publish all three as a normal (not pre-) release:"
+echo "  gh release create v${VERSION} \"${DMG}\" \"${DMG}.sha256\" \"${DIST}/appcast.xml\" --title \"Podcasto ${VERSION}\" --notes-file <notlar.md>"
