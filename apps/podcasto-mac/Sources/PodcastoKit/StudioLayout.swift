@@ -12,6 +12,9 @@ public struct PlannedCamera: Equatable, Sendable {
     public var people: [String]
     /// How late the camera's frames arrive (HDMI), subtracted by the merge.
     public var delayMs: Int
+    /// False: chosen in the layout but not connected; the take records why, never another
+    /// camera in its place.
+    public var connected: Bool
 }
 
 /// Who sits at which input, which camera films whom, and the wide shot. Saved between
@@ -55,23 +58,40 @@ public struct StudioLayout: Codable, Equatable, Sendable {
         (0..<min(seats.count, labels.count)).map { (Self.name(labels, $0), seats[$0], $0 + 1) }
     }
 
+    /// Close cameras of people who did not consent: never recorded, even when they are
+    /// also someone else's close camera.
+    private func refused(_ labels: [String]) -> Set<String> {
+        Set(seated(labels).filter { !$0.seat.consent }.compactMap(\.seat.camera))
+    }
+
+    /// True when the layout chooses any camera: the take then records only `plan`, never
+    /// the single camera from Settings.
+    public func usesCameras(labels: [String]) -> Bool {
+        seated(labels).contains { $0.seat.camera != nil } || (recordWide && wide != nil)
+    }
+
     /// The cameras to record: close cameras of consenting people (one per camera, shared
-    /// by a two-shot), then the wide shot if it is recorded. Unknown cameras are skipped.
+    /// by a two-shot), then the wide shot if it is recorded. A camera that also films
+    /// someone without consent is left out. Cameras that are not connected stay in the
+    /// plan, marked, so the take records that they were missing.
     public func plan(labels: [String], cameras: [CameraInfo]) -> [PlannedCamera] {
+        let refused = refused(labels)
         var out: [PlannedCamera] = []
         for (name, seat, _) in seated(labels) where seat.consent {
-            guard let id = seat.camera, let info = cameras.first(where: { $0.id == id }) else { continue }
+            guard let id = seat.camera, !refused.contains(id) else { continue }
             if let k = out.firstIndex(where: { $0.cameraID == id }) {
                 out[k].people.append(name)
             } else {
-                out.append(PlannedCamera(index: out.count + 1, cameraID: id, name: info.name, role: "close",
-                                         people: [name], delayMs: delays[id] ?? 0))
+                let info = cameras.first { $0.id == id }
+                out.append(PlannedCamera(index: out.count + 1, cameraID: id,
+                                         name: info?.name ?? "\(name) için seçilen kamera", role: "close",
+                                         people: [name], delayMs: delays[id] ?? 0, connected: info != nil))
             }
         }
-        if recordWide, let id = wide, let info = cameras.first(where: { $0.id == id }),
-           !out.contains(where: { $0.cameraID == id }) {
-            out.append(PlannedCamera(index: out.count + 1, cameraID: id, name: info.name, role: "wide",
-                                     people: [], delayMs: delays[id] ?? 0))
+        if recordWide, let id = wide, !out.contains(where: { $0.cameraID == id }), !refused.contains(id) {
+            let info = cameras.first { $0.id == id }
+            out.append(PlannedCamera(index: out.count + 1, cameraID: id, name: info?.name ?? "Genel plan kamerası",
+                                     role: "wide", people: [], delayMs: delays[id] ?? 0, connected: info != nil))
         }
         return out
     }
@@ -85,17 +105,23 @@ public struct StudioLayout: Codable, Equatable, Sendable {
                 out.append("\(name) için seçilen kamera bulunamadı (bağlı değil ya da değişti).")
             }
             guard !seat.consent else { continue }
-            for cam in plan where cam.cameraID == seat.camera || cam.role == "wide" {
+            if let id = seat.camera,
+               seated(labels).contains(where: { $0.seat.consent && $0.seat.camera == id }) {
+                let camera = cameras.first { $0.id == id }?.name ?? "Seçilen kamera"
+                out.append("\(camera) kaydedilmeyecek: \(name) görüntü kaydına izin vermedi ve bu kamera onu da çekiyor.")
+            }
+            for cam in plan where cam.role == "wide" {
                 out.append("\(name) görüntü kaydına izin vermedi, \(cam.name) onu da çekiyor.")
             }
         }
         if recordWide, let id = wide, !cameras.contains(where: { $0.id == id }) {
             out.append("Genel plan için seçilen kamera bulunamadı (bağlı değil ya da değişti).")
         }
-        if !plan.isEmpty, preset != .off {
-            let gb = Double(preset.bytesPerHour) * Double(plan.count) / 1e9
-            out.append("\(plan.count) kamera · \(preset.title) · saatte ~\(Int(gb.rounded())) GB")
-            if plan.count > 2, preset == .fourK {
+        let connected = plan.filter(\.connected).count
+        if connected > 0, preset != .off {
+            let gb = Double(preset.bytesPerHour) * Double(connected) / 1e9
+            out.append("\(connected) kamera · \(preset.title) · saatte ~\(Int(gb.rounded())) GB")
+            if connected > 2, preset == .fourK {
                 out.append("USB bant genişliği ve kodlama kapasitesi sınırda olabilir; önce kısa bir deneme kaydı yapın.")
             }
         }

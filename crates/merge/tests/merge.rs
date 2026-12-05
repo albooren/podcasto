@@ -521,6 +521,21 @@ fn stopped_video_says_why() {
 }
 
 #[test]
+fn single_camera_take_has_no_program() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let mut host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    host.video = true;
+    session(&root, &host, &vec![0.1; 10 * 48_000]);
+    camera_json(&root, 1, T0, 90);
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(report.program.is_none());
+    assert!(!root.join("teslim/gecisler.txt").exists());
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert_eq!(xml.matches("<project ").count(), 1);
+}
+
+#[test]
 fn audio_only_take_still_gets_a_timeline() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("s");
@@ -680,9 +695,10 @@ fn second_camera_without_a_layout_is_numbered() {
 }
 
 mod program_cut {
-    use merge::program::{Shot, activity, cut};
+    use merge::program::{Shot, activity, cut, levels, speech};
 
     const W: f64 = 0.05;
+    const ALL: &dyn Fn(usize, usize) -> bool = &|_, _| true;
 
     fn sine(len_s: f64, amp: f32) -> Vec<f32> {
         (0..(len_s * 48_000.0) as usize)
@@ -733,7 +749,7 @@ mod program_cut {
     fn cut_follows_the_speaker_with_the_minimum_shot() {
         let a = on(12.0, &[(0.0, 5.0)]);
         let b = on(12.0, &[(5.0, 9.0)]);
-        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2));
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2), ALL);
         assert_eq!(cams(&shots), [0, 1, 2], "{shots:?}");
         assert!(
             (shots[1].start_s - 5.0).abs() < 1e-6 && (shots[2].start_s - 11.0).abs() < 1e-6,
@@ -743,7 +759,7 @@ mod program_cut {
         // A one-second reply right after a cut waits for the shortest shot.
         let a = on(12.0, &[(0.0, 3.0), (4.0, 12.0)]);
         let b = on(12.0, &[(3.0, 4.0)]);
-        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2));
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2), ALL);
         assert!(
             shots
                 .iter()
@@ -756,7 +772,7 @@ mod program_cut {
     fn overlap_longer_than_a_second_goes_wide() {
         let a = on(10.0, &[(0.0, 6.0)]);
         let b = on(10.0, &[(3.0, 6.0)]);
-        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2));
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2), ALL);
         assert_eq!(cams(&shots), [0, 2], "{shots:?}");
         assert!((shots[1].start_s - 4.05).abs() < 0.051, "{shots:?}");
     }
@@ -764,7 +780,7 @@ mod program_cut {
     #[test]
     fn silence_goes_wide_after_two_seconds() {
         let a = on(10.0, &[(0.0, 3.0)]);
-        let shots = cut(&[a, on(10.0, &[])], W, &[Some(0), Some(1)], Some(2));
+        let shots = cut(&[a, on(10.0, &[])], W, &[Some(0), Some(1)], Some(2), ALL);
         assert_eq!(cams(&shots), [0, 2], "{shots:?}");
         assert!((shots[1].start_s - 5.0).abs() < 1e-6, "{shots:?}");
     }
@@ -773,16 +789,66 @@ mod program_cut {
     fn no_wide_camera_stays_on_the_last_speaker() {
         let a = on(12.0, &[(0.0, 3.0)]);
         let b = on(12.0, &[(4.0, 8.0)]);
-        let shots = cut(&[a, b], W, &[Some(0), Some(1)], None);
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], None, ALL);
         assert_eq!(cams(&shots), [0, 1], "{shots:?}");
+    }
+
+    #[test]
+    fn steady_hum_above_minus_fifty_is_not_speech() {
+        for amp in [0.0056f32, 0.01, 0.02] {
+            assert!(
+                activity(&sine(10.0, amp), 48_000).iter().all(|v| !v),
+                "hum at {amp}"
+            );
+        }
+    }
+
+    #[test]
+    fn bleed_of_the_other_speaker_is_not_speech() {
+        let a = sine(55.0, 0.0)
+            .iter()
+            .enumerate()
+            .map(|(i, _)| {
+                if i < 40 * 48_000 {
+                    0.14 * (i as f32 * 0.05).sin()
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<f32>>();
+        let b: Vec<f32> = a.iter().map(|x| x * 0.08).collect();
+        let act = speech(&[
+            levels(a.iter().copied(), 48_000),
+            levels(b.iter().copied(), 48_000),
+        ]);
+        assert!(act[1].iter().all(|v| !v), "B only hears A");
+        assert!(act[0].iter().filter(|v| **v).count() > 700);
+        let shots = cut(&act, W, &[Some(0), Some(1)], Some(2), ALL);
+        assert_eq!(cams(&shots)[0], 0, "{shots:?}");
+    }
+
+    #[test]
+    fn a_camera_without_footage_is_not_cut_to() {
+        // B's close camera stopped at 4 s: B's turn shows the wide shot, not black.
+        let a = on(14.0, &[(0.0, 5.0)]);
+        let b = on(14.0, &[(5.0, 14.0)]);
+        let covered = |lane: usize, w: usize| lane != 1 || (w as f64) * W < 4.0;
+        let shots = cut(&[a, b], W, &[Some(0), Some(1)], Some(2), &covered);
+        assert_eq!(cams(&shots), [0, 2], "{shots:?}");
+        // The current camera running out switches at once, before the shortest shot.
+        let a = on(10.0, &[(0.0, 10.0)]);
+        let covered = |lane: usize, w: usize| lane != 0 || (w as f64) * W < 1.0;
+        let shots = cut(&[a], W, &[Some(0)], Some(1), &covered);
+        assert_eq!(cams(&shots), [0, 1], "{shots:?}");
+        assert!((shots[1].start_s - 1.0).abs() < 1e-6, "{shots:?}");
     }
 
     #[test]
     fn person_without_a_camera_shows_the_wide_shot() {
         let a = on(10.0, &[(0.0, 10.0)]);
-        let shots = cut(&[a], W, &[None], Some(0));
+        let shots = cut(&[a], W, &[None], Some(0), ALL);
         assert_eq!(cams(&shots), [0]);
-        assert!(cut(&[on(10.0, &[(0.0, 10.0)])], W, &[None], None).is_empty());
+        assert!(cut(&[on(10.0, &[(0.0, 10.0)])], W, &[None], None, ALL).is_empty());
     }
 }
 

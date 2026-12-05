@@ -56,6 +56,8 @@ public final class StudioModel: ObservableObject {
     private(set) var videoTask: Task<Void, Never>?
     private let makeCamera: () -> any VideoRecorderAPI
     private var rig: [RigCamera] = []
+    /// Cameras of the take that did not start or stopped early, for the status line.
+    private var rigNotes: [String] = []
 
     /// True while a recording holds off idle sleep and App Nap.
     public var isPreventingSleep: Bool { activity != nil }
@@ -288,9 +290,8 @@ public final class StudioModel: ObservableObject {
     }
 
     private func startVideo(dir: URL) {
-        let plan = plannedCameras
-        if !plan.isEmpty {
-            startCameras(plan, dir: dir)
+        if layout.usesCameras(labels: labels) {
+            startCameras(plannedCameras, dir: dir)
             return
         }
         let (preset, camera) = (videoPreset, cameraID)
@@ -352,7 +353,15 @@ public final class StudioModel: ObservableObject {
             await previous?.value
             guard let self else { return }
             var failures: [String] = []
-            for cam in plan {
+            for cam in plan where !cam.connected {
+                let reason = "Kamera bağlı değil."
+                let writer = SegmentWriter(dir: dir, camera: cam.index,
+                                           settings: VideoSettings(camera: cam.name, width: 0, height: 0, fps: 0,
+                                                                   codec: .h264, bitrate: 0))
+                _ = await writer.fail(reason: reason)
+                failures.append("\(cam.name) bağlı değil.")
+            }
+            for cam in plan where cam.connected {
                 let recorder = makeCamera()
                 recorder.onFailure = { [weak self, weak recorder] reason in
                     guard let self, let recorder else { return }
@@ -366,7 +375,10 @@ public final class StudioModel: ObservableObject {
                 }
             }
             videoBytesPerSecond = rig.reduce(0) { $0 + $1.bytesPerSecond }
-            if rig.isEmpty {
+            rigNotes = failures
+            if plan.isEmpty {
+                videoText = "Görüntü kaydı yok: düzende kaydedilecek kamera yok (izin ya da seçim)."
+            } else if rig.isEmpty {
                 videoText = "Görüntü kaydı yok: " + failures.joined(separator: " · ")
             } else {
                 let count = failures.isEmpty ? "\(rig.count)" : "\(rig.count)/\(plan.count)"
@@ -388,7 +400,8 @@ public final class StudioModel: ObservableObject {
             }
         }
         videoBytesPerSecond = 0
-        videoText = (["Görüntü kaydedildi · \(cameras.count) kamera"] + notes).joined(separator: " · ")
+        videoText = (["Görüntü kaydedildi · \(cameras.count) kamera"] + rigNotes + notes).joined(separator: " · ")
+        rigNotes = []
     }
 
     private func cameraFailed(_ recorder: any VideoRecorderAPI, _ reason: String) {
@@ -400,6 +413,7 @@ public final class StudioModel: ObservableObject {
             await recorder.fail(reason: reason)
             recorder.closePreview()
             videoBytesPerSecond -= cam.bytesPerSecond
+            rigNotes.append("\(cam.plan.name) durdu: \(reason)")
             videoText = (videoText ?? "") + " · \(cam.plan.name) durdu: \(reason)"
         }
     }

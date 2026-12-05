@@ -254,14 +254,14 @@ Parça gizli bir adla yazılır ve tamamlanınca adlandırılır; çökme en ço
 
 **Stüdyo düzeni** (stüdyo başlığındaki düğme, kayıt dışındayken):
 - Her giriş kanalı bir kişidir (kanal etiketi kişinin adıdır). Her kişi için yakın kamera seçilir ya da "Yok" bırakılır. İki kişi aynı kamerayı paylaşabilir (ikili çekim).
-- "Görüntü kaydına izin veriyor" kutusu: izin vermeyen kişinin yakın kamerası hiç açılmaz. Genel plan onu da çekiyorsa uyarılır ("Deniz görüntü kaydına izin vermedi, Kamera C onu da çekiyor."); "Genel planı kaydet" kapatılabilir.
+- "Görüntü kaydına izin veriyor" kutusu: izin vermeyen kişinin yakın kamerası hiç açılmaz. Bu kamera başka birinin de yakın kamerasıysa (ikili çekim) o da kaydedilmez ve düzen bunu söyler. Genel plan onu da çekiyorsa uyarılır ("Deniz görüntü kaydına izin vermedi, Kamera C onu da çekiyor."); "Genel planı kaydet" kapatılabilir.
 - Her kamera için gecikme (ms): HDMI üzerinden gelen görüntü sesten geç kalır; birleştirme bu kadar öne alır.
 - Yük tahmini: "3 kamera · 4K · saatte ~41 GB". 4K'da 2'den fazla kamerada USB ve kodlama kapasitesi uyarısı.
-- Düzen saklanır; bir sonraki açılışta aynıdır. Düzende kamera varsa Ayarlar'daki tek kamera seçimi yerine düzenin kameraları kaydedilir.
+- Düzen saklanır; bir sonraki açılışta aynıdır. Düzende kamera varsa Ayarlar'daki tek kamera seçimi hiç kullanılmaz, düzenin kameralarından hiçbiri kaydedilemese bile.
 
-**Kayıt:** Her kamera kendi dosyalarına yazar: `video.json` / `video-01-…` (1. kamera), `video-02.json` / `video-02-…` (2. kamera) ve devamı. Kayıt başında `duzen.json` yazılır. Bir kamera açılamaz ya da koparsa yalnızca o durur; diğerleri ve ses sürer, stüdyo hangisinin neden durduğunu yazar.
+**Kayıt:** Her kamera kendi dosyalarına yazar: `video.json` / `video-01-…` (1. kamera), `video-02.json` / `video-02-…` (2. kamera) ve devamı. Kayıt başında `duzen.json` yazılır. Düzende seçili ama bağlı olmayan kameranın yerine başka kamera açılmaz; onun `video-NN.json` dosyası "Kamera bağlı değil." der. Bir kamera açılamaz ya da koparsa yalnızca o durur; diğerleri ve ses sürer. Stüdyo, kayıt sırasında ve kayıttan sonra hangisinin neden durduğunu yazar.
 
-**Birleştirmede:** Her kamera ayrı bir şeritte ("Deniz · yakın", "Genel plan"). Ayrıca otomatik bir kurgu önerilir:
+**Birleştirmede:** Her kamera ayrı bir şeritte ("Deniz · yakın", "Genel plan"). En az iki kamera şeridi varsa (uzak konukların kameraları dahil) otomatik bir kurgu da önerilir:
 
 | Durum | Plan |
 |---|---|
@@ -271,8 +271,9 @@ Parça gizli bir adla yazılır ve tamamlanınca adlandırılır; çökme en ço
 | 0,8 sn'den kısa sesler ("hı hı", gülme) | Plan değişmez |
 | En kısa plan | 2,5 sn |
 | Genel plan yok | Son konuşanda kalır |
+| Kameranın o anda görüntüsü yok (koptu, geç başladı) | O kamera seçilmez; genel plan ya da görüntüsü olan bir kamera |
 
-Konuşma, her kişinin hizalanmış izinden bulunur: izin kendi yüksek kısımlarına göre 20 dB içindeki ve -50 dBFS'in üstündeki 50 ms'lik pencereler. Sabit uğultu ya da sessiz iz konuşma sayılmaz. Uzak konuklar kendi kameralarıyla kurguya girer. Kurgu `proje.fcpxml`'de ikinci bir proje ("Program (otomatik)", altında `karisim.wav`) ve `gecisler.txt` (zaman ve kamera listesi) olarak yazılır. Stüdyoda "Otomatik kurgu: 37 geçiş" satırı görünür.
+Konuşma, her kişinin hizalanmış izinden 50 ms'lik pencerelerle bulunur. Bir pencere, izin kendi gürültü tabanının 12 dB üstündeyse, -50 dBFS'i aşıyorsa ve o anda en yüksek izin 10 dB yakınındaysa konuşmadır. Böylece sabit uğultu ve öteki konuşanın bu mikrofona sızan sesi konuşma sayılmaz. Uzak konuklar kendi kameralarıyla kurguya girer. Kurgu `proje.fcpxml`'de ikinci bir proje ("Program (otomatik)", altında `karisim.wav`) ve `gecisler.txt` (zaman ve kamera listesi) olarak yazılır. Birleştirme panelinde "Otomatik kurgu: 37 geçiş" satırı görünür.
 
 ## Hızlı başlangıç (CLI)
 
@@ -585,7 +586,7 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 - **Canlı ses:** Görüşme sistemin varsayılan aygıtlarını kullanır; ses kartıyla kayıt yapan bir host, görüşme için de o kartı Sistem Ayarları'nda varsayılan yapmalıdır. Canlı ses motoru otomatik test edilmiyor (codec, tampon ve karıştırma test ediliyor); uçtan uca ağ akışı Rust testleriyle doğrulanıyor.
 - **Konuk işaretleri:** Host'un işaretleri konuk kaydına eklendiği anda yazılır; sonradan yazılan not konuğa gitmez.
 - **Video:** Görüşmede canlı görüntü yok; konuk yalnızca kendi önizlemesini, host konuğun görüntü durumunu görür. Kamera yakalama (AVCaptureSession, biçim seçimi, kare hızı kilidi) otomatik test edilmiyor, çünkü testte kamera açmak izin ister ya da takılır; parça yazıcı sentetik karelerle test ediliyor. Gerçek kamerayla uzun kayıt ve parça sınırlarında kare kaybı denenmedi. `proje.fcpxml` yalnızca yapısal olarak (XML, kare ızgarası, URL'ler) doğrulandı; Final Cut Pro ya da DaVinci Resolve'a aktarılarak denenmedi. 29,97 fps kameralar 30 fps ızgaraya yerleşir, kurgu programı uyarlar.
-- **Aynı oda:** Canlı program görüntüsü ve kayıt sırasında elle geçiş yok; kurgu kayıttan sonra hesaplanır. Kamera gecikmesi elle girilir (senkron testi yok). Kameranın HDMI üzerinden gelen kendi sesi kaydedilmez. Mikrofonlar arası sızma azaltılmaz: izler ham kalır, karışımda sızma işlenmez; sızma konuşma algılamayı da yanıltabilir (yakın, dinamik mikrofon önerilir). Odadaki mikrofonlar uzak konuğa gitmez; canlı görüşme sistemin varsayılan girişini kullanır. Birden çok kameranın aynı anda kaydı ve USB yükü gerçek kameralarla denenmedi; otomatik kurgu sentetik seslerle test edildi.
+- **Aynı oda:** Canlı program görüntüsü ve kayıt sırasında elle geçiş yok; kurgu kayıttan sonra hesaplanır. Kamera gecikmesi elle girilir (senkron testi yok). Kameranın HDMI üzerinden gelen kendi sesi kaydedilmez. Mikrofonlar arası sızma azaltılmaz: izler ham kalır, karışımda sızma işlenmez. Konuşma algılama sızmayı en yüksek ize göre ayırır; iki kişi aynı yükseklikte konuşurken ve çok sızan odalarda yanılabilir (yakın, dinamik mikrofon önerilir). Odadaki mikrofonlar uzak konuğa gitmez; canlı görüşme sistemin varsayılan girişini kullanır. Birden çok kameranın aynı anda kaydı ve USB yükü gerçek kameralarla denenmedi; otomatik kurgu sentetik seslerle test edildi.
 - **Aktarımın sürdürülmesi:** Uygulama yeniden açıldığında ya da oda kapandığında yarım kalan aktarım devam etmez; dosyalar konuğun Mac'inde kalır ve elle gönderilir.
 
 ## Yol haritası

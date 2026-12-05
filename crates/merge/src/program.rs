@@ -21,8 +21,11 @@ pub const SILENCE_S: f64 = 2.0;
 pub const MIN_SHOT_S: f64 = 2.5;
 /// Windows quieter than this are never speech.
 const FLOOR_DB: f64 = -50.0;
-/// Speech is within this many dB of the track's loud windows.
-const BELOW_LOUD_DB: f64 = 20.0;
+/// Speech is at least this far above the track's own noise floor (its quiet windows).
+const ABOVE_NOISE_DB: f64 = 12.0;
+/// A track is speaking only within this many dB of the loudest track in that window, so
+/// one speaker's bleed into the other microphones is not their speech.
+const DOMINANCE_DB: f64 = 10.0;
 
 /// One shot of the program: `camera` indexes the timeline's video lanes.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -44,27 +47,67 @@ pub struct ProgramReport {
     pub shots: Vec<ProgramShare>,
 }
 
-/// Speech per `WINDOW_S` window of one track.
-pub fn activity(samples: &[f32], rate: u32) -> Vec<bool> {
+/// Level (dBFS RMS) of each `WINDOW_S` window, read as a stream.
+pub fn levels(samples: impl Iterator<Item = f32>, rate: u32) -> Vec<f64> {
     let n = ((f64::from(rate) * WINDOW_S).round() as usize).max(1);
-    let levels: Vec<f64> = samples
-        .chunks(n)
-        .map(|w| {
-            let power = w.iter().map(|s| f64::from(*s).powi(2)).sum::<f64>() / w.len() as f64;
-            10.0 * power.max(1e-12).log10()
+    let mut out = Vec::new();
+    let (mut power, mut count) = (0.0f64, 0usize);
+    for s in samples {
+        power += f64::from(s).powi(2);
+        count += 1;
+        if count == n {
+            out.push(db(power / n as f64));
+            (power, count) = (0.0, 0);
+        }
+    }
+    if count > 0 {
+        out.push(db(power / count as f64));
+    }
+    out
+}
+
+fn db(power: f64) -> f64 {
+    10.0 * power.max(1e-12).log10()
+}
+
+/// Speech per window of one track on its own.
+pub fn activity(samples: &[f32], rate: u32) -> Vec<bool> {
+    speech(&[levels(samples.iter().copied(), rate)]).remove(0)
+}
+
+/// Speech per window of each track: above its own noise floor and -50 dBFS, and close to
+/// the loudest track of that window. Pauses under 0.3 s are bridged; runs under 0.8 s
+/// are dropped.
+pub fn speech(levels: &[Vec<f64>]) -> Vec<Vec<bool>> {
+    let len = levels.iter().map(Vec::len).max().unwrap_or(0);
+    let loudest: Vec<f64> = (0..len)
+        .map(|t| {
+            levels
+                .iter()
+                .filter_map(|l| l.get(t).copied())
+                .fold(f64::NEG_INFINITY, f64::max)
         })
         .collect();
-    if levels.is_empty() {
-        return Vec::new();
-    }
-    let mut sorted = levels.clone();
-    sorted.sort_by(f64::total_cmp);
-    let loud = sorted[((sorted.len() - 1) as f64 * 0.9).round() as usize];
-    let threshold = FLOOR_DB.max(loud - BELOW_LOUD_DB);
-    let mut active: Vec<bool> = levels.iter().map(|l| *l > threshold).collect();
-    fill_gaps(&mut active, (BRIDGE_S / WINDOW_S).round() as usize);
-    drop_short(&mut active, (MIN_SPEECH_S / WINDOW_S).round() as usize);
-    active
+    levels
+        .iter()
+        .map(|track| {
+            let mut sorted = track.clone();
+            sorted.sort_by(f64::total_cmp);
+            let noise = sorted
+                .get(((sorted.len().max(1) - 1) as f64 * 0.1).round() as usize)
+                .copied()
+                .unwrap_or(FLOOR_DB);
+            let threshold = FLOOR_DB.max(noise + ABOVE_NOISE_DB);
+            let mut active: Vec<bool> = track
+                .iter()
+                .zip(&loudest)
+                .map(|(l, top)| *l > threshold && *l >= top - DOMINANCE_DB)
+                .collect();
+            fill_gaps(&mut active, (BRIDGE_S / WINDOW_S).round() as usize);
+            drop_short(&mut active, (MIN_SPEECH_S / WINDOW_S).round() as usize);
+            active
+        })
+        .collect()
 }
 
 /// Runs of `value` as `(start, end)` window indices.
@@ -102,33 +145,30 @@ fn drop_short(v: &mut [bool], min: usize) {
 }
 
 /// The program cut. `active[p]` is person p's speech per window, `close[p]` their camera
-/// lane, `wide` the wide shot's lane. Empty when no person and no wide shot has a camera.
+/// lane, `wide` the wide shot's lane, `covered(lane, window)` whether that lane has
+/// footage then (a lane without footage is never chosen; one running out is left at
+/// once). Empty when no camera is ever available.
 pub fn cut(
     active: &[Vec<bool>],
     window_s: f64,
     close: &[Option<usize>],
     wide: Option<usize>,
+    covered: &dyn Fn(usize, usize) -> bool,
 ) -> Vec<Shot> {
     let len = active.iter().map(Vec::len).max().unwrap_or(0);
-    let Some(first) = wide.or_else(|| close.iter().flatten().next().copied()) else {
-        return Vec::new();
-    };
+    let lanes: Vec<usize> = wide
+        .into_iter()
+        .chain(close.iter().flatten().copied())
+        .collect();
     let speaking = |t: usize| -> Vec<usize> {
         (0..active.len())
             .filter(|p| active[*p].get(t).copied().unwrap_or(false))
             .collect()
     };
-    let solo =
-        |p: usize, current: usize| close.get(p).copied().flatten().or(wide).unwrap_or(current);
-    let initial = match speaking(0).as_slice() {
-        [p] => solo(*p, first),
-        _ => first,
-    };
-    let mut shots = vec![Shot {
-        start_s: 0.0,
-        end_s: 0.0,
-        camera: initial,
-    }];
+    let has = |lane: Option<usize>, t: usize| lane.filter(|l| covered(*l, t));
+    // Any lane with footage now: the wide shot first.
+    let fallback = |t: usize| lanes.iter().copied().find(|l| covered(*l, t));
+    let mut shots: Vec<Shot> = Vec::new();
     let (mut overlap_since, mut silence_since) = (None, Some(0usize));
     for t in 0..len {
         let now = speaking(t);
@@ -142,28 +182,53 @@ pub fn cut(
         } else {
             None
         };
-        let current = shots.last().map_or(initial, |s| s.camera);
         let lasted = |since: Option<usize>| since.map_or(0.0, |s| (t - s) as f64 * window_s);
+        let current = shots.last().map(|s| s.camera).filter(|c| covered(*c, t));
+        let wide_now = has(wide, t);
         let desire = match now.as_slice() {
-            [p] => solo(*p, current),
-            [] if lasted(silence_since) >= SILENCE_S - 1e-9 => wide.unwrap_or(current),
-            [_, _, ..] if lasted(overlap_since) > OVERLAP_S + 1e-9 => wide.unwrap_or(current),
+            [p] => has(close.get(*p).copied().flatten(), t)
+                .or(wide_now)
+                .or(current),
+            [] if lasted(silence_since) >= SILENCE_S - 1e-9 => wide_now.or(current),
+            [_, _, ..] if lasted(overlap_since) > OVERLAP_S + 1e-9 => wide_now.or(current),
             _ => current,
-        };
+        }
+        .or_else(|| fallback(t));
         let at = t as f64 * window_s;
-        let shot_start = shots.last().map_or(0.0, |s| s.start_s);
-        if desire != current && at - shot_start >= MIN_SHOT_S - 1e-9 {
-            if let Some(last) = shots.last_mut() {
+        let Some(desire) = desire else {
+            // No footage anywhere: end the current shot.
+            if let Some(last) = shots.last_mut().filter(|s| s.end_s <= s.start_s) {
                 last.end_s = at;
             }
-            shots.push(Shot {
+            continue;
+        };
+        match shots.last_mut() {
+            Some(last) if last.end_s > last.start_s => {
+                // The previous shot was closed by a gap in the footage.
+                shots.push(Shot {
+                    start_s: at,
+                    end_s: at,
+                    camera: desire,
+                });
+            }
+            Some(last) if last.camera == desire => {}
+            Some(last) if current.is_some() && at - last.start_s < MIN_SHOT_S - 1e-9 => {}
+            Some(last) => {
+                last.end_s = at;
+                shots.push(Shot {
+                    start_s: at,
+                    end_s: at,
+                    camera: desire,
+                });
+            }
+            None => shots.push(Shot {
                 start_s: at,
                 end_s: at,
                 camera: desire,
-            });
+            }),
         }
     }
-    if let Some(last) = shots.last_mut() {
+    if let Some(last) = shots.last_mut().filter(|s| s.end_s <= s.start_s) {
         last.end_s = len as f64 * window_s;
     }
     shots.retain(|s| s.end_s > s.start_s);

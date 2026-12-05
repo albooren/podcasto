@@ -12,7 +12,7 @@ use crate::align::{Confidence, Method, Placement, place};
 use crate::fcpxml::{self, AudioClip};
 use crate::layout::Layout;
 use crate::loudness::{Gain, Meter};
-use crate::program::{ProgramReport, Shot, WINDOW_S, activity, cut, cut_list, summary};
+use crate::program::{ProgramReport, Shot, WINDOW_S, cut, cut_list, levels, speech, summary};
 use crate::resample::render_into;
 use crate::video::{Clip, Labels, VideoReport, place_person};
 use recorder::manifest::MANIFEST_FILE;
@@ -202,7 +202,7 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
         lanes: &lanes,
     };
     let shots = cams.cut(&sources, &written_from, layout.as_ref());
-    let program = (!lanes.is_empty()).then(|| summary(&shots, &lanes));
+    let program = (lanes.len() >= 2).then(|| summary(&shots, &lanes));
     if !shots.is_empty() {
         fs::write(part.join(CUT_LIST_FILE), cut_list(&shots, &lanes))?;
     }
@@ -564,10 +564,11 @@ impl Cameras<'_> {
         written: &[(usize, PathBuf)],
         layout: Option<&Layout>,
     ) -> Vec<Shot> {
-        if self.lanes.is_empty() {
+        // One camera is not a cut: takes with a single lane get no program.
+        if self.lanes.len() < 2 {
             return Vec::new();
         }
-        let mut active = Vec::new();
+        let mut tracks = Vec::new();
         let mut close = Vec::new();
         for (si, path) in written {
             let s = &sources[*si];
@@ -583,14 +584,32 @@ impl Cameras<'_> {
             let Ok(reader) = hound::WavReader::open(path) else {
                 continue;
             };
-            let samples: Vec<f32> = reader
+            let samples = reader
                 .into_samples::<i32>()
-                .map(|x| x.map_or(0.0, |v| v as f32 / FULL_SCALE))
-                .collect();
-            active.push(activity(&samples, SAMPLE_RATE));
+                .map(|x| x.map_or(0.0, |v| v as f32 / FULL_SCALE));
+            tracks.push(levels(samples, SAMPLE_RATE));
             close.push(camera);
         }
         let wide = layout.and_then(Layout::wide).and_then(|i| self.lane(0, i));
-        cut(&active, WINDOW_S, &close, wide)
+        let spans = self.coverage();
+        let covered = |lane: usize, w: usize| {
+            let t = (w as f64 + 0.5) * WINDOW_S;
+            spans[lane].iter().any(|(a, b)| t >= *a && t < *b)
+        };
+        cut(&speech(&tracks), WINDOW_S, &close, wide, &covered)
+    }
+
+    /// Package-time spans with footage, per lane.
+    fn coverage(&self) -> Vec<Vec<(f64, f64)>> {
+        self.lanes
+            .iter()
+            .map(|label| {
+                self.clips
+                    .iter()
+                    .filter(|c| &c.label == label)
+                    .map(|c| (c.start_s, c.start_s + c.duration_s))
+                    .collect()
+            })
+            .collect()
     }
 }

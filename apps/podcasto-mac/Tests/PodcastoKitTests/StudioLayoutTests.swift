@@ -14,16 +14,19 @@ final class StudioLayoutTests: XCTestCase {
     func testPlanDedupesTwoShotAndHonoursConsent() {
         let twoShot = layout([.init(camera: "a", consent: true), .init(camera: "a", consent: true)])
         XCTAssertEqual(twoShot.plan(labels: labels, cameras: cameras), [
-            PlannedCamera(index: 1, cameraID: "a", name: "Kamera A", role: "close", people: ["Sen", "Deniz"], delayMs: 0),
-            PlannedCamera(index: 2, cameraID: "c", name: "Kamera C", role: "wide", people: [], delayMs: 40),
+            PlannedCamera(index: 1, cameraID: "a", name: "Kamera A", role: "close", people: ["Sen", "Deniz"], delayMs: 0,
+                          connected: true),
+            PlannedCamera(index: 2, cameraID: "c", name: "Kamera C", role: "wide", people: [], delayMs: 40,
+                          connected: true),
         ])
         let refused = layout([.init(camera: "a", consent: true), .init(camera: "b", consent: false)])
         XCTAssertEqual(refused.plan(labels: labels, cameras: cameras).map(\.cameraID), ["a", "c"],
                        "Deniz's close camera is never opened")
         let shared = layout([.init(camera: "a", consent: true), .init(camera: "a", consent: false)], wide: nil)
-        XCTAssertEqual(shared.plan(labels: labels, cameras: cameras).map(\.people), [["Sen"]])
+        XCTAssertEqual(shared.plan(labels: labels, cameras: cameras), [],
+                       "a camera that films someone without consent is never opened, even for a two-shot")
         XCTAssertTrue(shared.warnings(labels: labels, cameras: cameras, preset: .hd1080)
-            .contains("Deniz görüntü kaydına izin vermedi, Kamera A onu da çekiyor."))
+            .contains("Kamera A kaydedilmeyecek: Deniz görüntü kaydına izin vermedi ve bu kamera onu da çekiyor."))
     }
 
     func testWideConsentWarning() {
@@ -38,7 +41,10 @@ final class StudioLayoutTests: XCTestCase {
     func testUnknownCameraAndExtraSeatsAreSkippedWithWarning() {
         let l = layout([.init(camera: "zzz", consent: true), .init(camera: nil, consent: true),
                         .init(camera: "b", consent: true)], wide: nil)
-        XCTAssertEqual(l.plan(labels: labels, cameras: cameras), [], "a seat beyond the channels is ignored")
+        XCTAssertEqual(l.plan(labels: labels, cameras: cameras).map(\.cameraID), ["zzz"],
+                       "a seat beyond the channels is ignored")
+        XCTAssertEqual(l.plan(labels: labels, cameras: cameras).map(\.connected), [false],
+                       "a missing camera stays in the plan so the take says it was missing")
         XCTAssertTrue(l.warnings(labels: labels, cameras: cameras, preset: .hd1080)
             .contains("Sen için seçilen kamera bulunamadı (bağlı değil ya da değişti)."))
     }
@@ -110,6 +116,23 @@ final class StudioCamerasTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
+    func testLayoutWithOnlyUnusableCamerasNeverFallsBackToTheSettingsCamera() async {
+        model.videoPreset = .hd1080
+        model.cameraID = "b"
+        model.layout = StudioLayout(seats: [.init(camera: "a", consent: true), .init(camera: "b", consent: false)],
+                                    wide: nil, recordWide: true, delays: [:])
+        (model.video as? FakeVideo)?.cameraList = [CameraInfo(id: "b", name: "Kamera B")]
+        model.start(now: Date())
+        await model.settleVideo()
+        XCTAssertNil((model.video as? FakeVideo)?.lastIndex, "the single camera (Deniz's) is never started")
+        XCTAssertEqual(made.count, 0, "Kamera A is not connected: no recorder may open some other camera")
+        XCTAssertEqual(model.videoText, "Görüntü kaydı yok: Sen için seçilen kamera bağlı değil.")
+        let dir = model.sessionDir!
+        let manifest = try? VideoManifest.decode(Data(contentsOf: dir.appendingPathComponent("video.json")))
+        XCTAssertEqual(manifest?.state, "stopped")
+        XCTAssertEqual(manifest?.reason, "Kamera bağlı değil.")
+    }
+
     func testLayoutPersists() {
         let l = StudioLayout(seats: [.init(camera: "a", consent: false)], wide: "c", recordWide: false, delays: ["c": 12])
         model.layout = l
@@ -133,7 +156,7 @@ final class StudioCamerasTests: XCTestCase {
         XCTAssertEqual(made[0].calls.suffix(2), ["stop", "close"])
         XCTAssertEqual(made[2].calls.suffix(2), ["stop", "close"])
         XCTAssertEqual(made[1].calls.filter { $0 == "stop" }.count, 0, "the failed camera is not stopped again")
-        XCTAssertEqual(model.videoText, "Görüntü kaydedildi · 2 kamera")
+        XCTAssertEqual(model.videoText, "Görüntü kaydedildi · 2 kamera · Kamera B: Kamera açılamadı.")
     }
 
     func testEmptyLayoutKeepsTheSingleCamera() async {
