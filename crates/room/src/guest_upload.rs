@@ -138,6 +138,8 @@ impl Uploads {
     pub fn on_restart(&mut self, session_id: &str, file: &str) {
         if let Some(u) = self.get(session_id) {
             u.outbox.restart(file);
+            // The host saw corrupt data; hash the file again rather than trust the cache.
+            u.finish_cache.remove(file);
         }
     }
 
@@ -431,6 +433,26 @@ mod tests {
         match ups.next_action(t0 + Duration::from_secs(10)) {
             Action::Chunk { pace, .. } => assert_eq!(pace, None, "finished takes go unpaced"),
             _ => panic!("expected a chunk"),
+        }
+    }
+
+    #[test]
+    fn restart_drops_the_cached_hash() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ups = take(tmp.path(), 10);
+        let t0 = Instant::now();
+        ups.add("s", tmp.path().to_path_buf(), t0);
+        ups.finish("s");
+        ups.on_state("s", &[]);
+        ups.cache_finish("s", "track-01-a.wav", (vec![0; 128], 1, [0; 32]));
+        ups.on_restart("s", "track-01-a.wav");
+        let mut action = ups.next_action(t0);
+        while matches!(action, Action::Chunk { .. }) {
+            action = ups.next_action(t0);
+        }
+        match action {
+            Action::Finish { cached, .. } => assert_eq!(cached, None),
+            _ => panic!("expected a finish"),
         }
     }
 }
