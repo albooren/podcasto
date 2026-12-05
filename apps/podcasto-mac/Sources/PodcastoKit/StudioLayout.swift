@@ -117,6 +117,10 @@ public struct StudioLayout: Codable, Equatable, Sendable {
         if recordWide, let id = wide, !cameras.contains(where: { $0.id == id }) {
             out.append("Genel plan için seçilen kamera bulunamadı (bağlı değil ya da değişti).")
         }
+        let extra = seats.dropFirst(labels.count).contains { $0.camera != nil }
+        if extra {
+            out.append("Düzende \(seats.count) kişi var ama girişte \(labels.count) kanal; fazlası yok sayılır.")
+        }
         let connected = plan.filter(\.connected).count
         if connected > 0, preset != .off {
             let gb = Double(preset.bytesPerHour) * Double(connected) / 1e9
@@ -137,7 +141,8 @@ public struct StudioLayout: Codable, Equatable, Sendable {
         }
         let cams: [[String: Any]] = plan.map { c in
             ["index": c.index, "name": c.name, "role": c.role,
-             "person": c.people.first.map { $0 as Any } ?? NSNull(), "offset_ms": c.delayMs]
+             "person": c.people.isEmpty ? NSNull() : c.people.joined(separator: " ve ") as Any,
+             "offset_ms": c.delayMs]
         }
         return try JSONSerialization.data(withJSONObject: ["people": people, "cameras": cams],
                                           options: [.prettyPrinted, .sortedKeys])

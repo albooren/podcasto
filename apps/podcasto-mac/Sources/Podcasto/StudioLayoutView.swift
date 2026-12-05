@@ -6,9 +6,9 @@ import SwiftUI
 struct StudioLayoutView: View {
     @ObservedObject var model: StudioModel
     let dismiss: () -> Void
-    @State private var cameras: [CameraInfo] = []
 
     private var labels: [String] { model.labels }
+    private var cameras: [CameraInfo] { model.availableCameras }
 
     private func seat(_ i: Int) -> Binding<StudioLayout.Seat> {
         Binding(
@@ -56,7 +56,7 @@ struct StudioLayoutView: View {
                             Text("Giriş \(i + 1) · \(name(i))").frame(width: 150, alignment: .leading)
                             Picker("Yakın kamera", selection: seat(i).camera) {
                                 Text("Yok").tag(String?.none)
-                                ForEach(cameras) { Text($0.name).tag(Optional($0.id)) }
+                                ForEach(model.availableCameras) { Text($0.name).tag(Optional($0.id)) }
                             }
                             .labelsHidden()
                             Toggle("Görüntü kaydına izin veriyor", isOn: seat(i).consent)
@@ -69,7 +69,7 @@ struct StudioLayoutView: View {
                         set: { var l = model.layout; l.wide = $0; model.layout = l }
                     )) {
                         Text("Yok").tag(String?.none)
-                        ForEach(cameras) { Text($0.name).tag(Optional($0.id)) }
+                        ForEach(model.availableCameras) { Text($0.name).tag(Optional($0.id)) }
                     }
                     Toggle("Genel planı kaydet", isOn: Binding(
                         get: { model.layout.recordWide },
@@ -101,6 +101,6 @@ struct StudioLayoutView: View {
             .formStyle(.grouped)
         }
         .frame(width: 620, height: 520)
-        .onAppear { cameras = model.video.cameras() }
+        .onAppear { model.refreshCameras() }
     }
 }

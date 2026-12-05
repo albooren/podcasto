@@ -49,6 +49,23 @@ final class StudioLayoutTests: XCTestCase {
             .contains("Sen için seçilen kamera bulunamadı (bağlı değil ya da değişti)."))
     }
 
+    func testExtraSeatsWarn() {
+        let l = layout([.init(camera: "a"), .init(camera: "b"), .init(camera: nil), .init(camera: "c")], wide: nil)
+        XCTAssertTrue(l.warnings(labels: labels, cameras: cameras, preset: .hd1080)
+            .contains("Düzende 4 kişi var ama girişte 2 kanal; fazlası yok sayılır."))
+        let unused = layout([.init(camera: "a"), .init(camera: "b"), .init(camera: nil)], wide: nil)
+        XCTAssertFalse(unused.warnings(labels: labels, cameras: cameras, preset: .hd1080).contains { $0.hasPrefix("Düzende") },
+                       "an extra seat without a camera changes nothing")
+    }
+
+    func testTwoShotNamesBothPeople() throws {
+        let l = layout([.init(camera: "a"), .init(camera: "a")], wide: nil)
+        let plan = l.plan(labels: labels, cameras: cameras)
+        let json = try JSONSerialization.jsonObject(with: l.layoutFile(labels: labels, plan: plan)) as! [String: Any]
+        let cams = json["cameras"] as! [[String: Any]]
+        XCTAssertEqual(cams.first?["person"] as? String, "Sen ve Deniz")
+    }
+
     func testLoadEstimate() {
         let l = layout([.init(camera: "a", consent: true), .init(camera: "b", consent: true)])
         let w = l.warnings(labels: labels, cameras: cameras, preset: .fourK)
@@ -131,6 +148,17 @@ final class StudioCamerasTests: XCTestCase {
         let manifest = try? VideoManifest.decode(Data(contentsOf: dir.appendingPathComponent("video.json")))
         XCTAssertEqual(manifest?.state, "stopped")
         XCTAssertEqual(manifest?.reason, "Kamera bağlı değil.")
+    }
+
+    func testCamerasAreListedOnRefreshOnly() {
+        let primary = model.video as! FakeVideo
+        let before = primary.camerasCalls
+        _ = model.plannedCameras
+        _ = model.layoutWarnings
+        XCTAssertEqual(primary.camerasCalls, before, "rendering the sheet does not scan for cameras")
+        model.refreshDevices()
+        XCTAssertEqual(primary.camerasCalls, before + 1)
+        XCTAssertEqual(model.availableCameras.map(\.id), ["a", "b", "c"])
     }
 
     func testLayoutPersists() {

@@ -106,7 +106,7 @@ public final class StudioModel: ObservableObject {
 
     /// The cameras the next take records (empty: the single-camera setting applies).
     public var plannedCameras: [PlannedCamera] {
-        layout.plan(labels: labels, cameras: video.cameras())
+        layout.plan(labels: labels, cameras: availableCameras)
     }
 
     /// The cameras recording now, for the preview tiles.
@@ -115,7 +115,7 @@ public final class StudioModel: ObservableObject {
     }
 
     public var layoutWarnings: [String] {
-        layout.warnings(labels: labels, cameras: video.cameras(), preset: videoPreset)
+        layout.warnings(labels: labels, cameras: availableCameras, preset: videoPreset)
     }
 
     /// Camera unique ID; nil is the system default camera.
@@ -166,7 +166,15 @@ public final class StudioModel: ObservableObject {
 
     // MARK: Devices
 
+    /// Cameras this Mac has, as of the last `refreshDevices` or take start.
+    @Published public private(set) var availableCameras: [CameraInfo] = []
+
+    public func refreshCameras() {
+        availableCameras = video.cameras()
+    }
+
     public func refreshDevices() {
+        refreshCameras()
         guard synthetic == nil else { return resizeLabels() }
         do {
             devices = try engine.devices()
@@ -291,6 +299,7 @@ public final class StudioModel: ObservableObject {
 
     private func startVideo(dir: URL) {
         if layout.usesCameras(labels: labels) {
+            refreshCameras()
             startCameras(plannedCameras, dir: dir)
             return
         }

@@ -13,7 +13,11 @@ final class FakeVideo: VideoRecorderAPI {
 
     var cameraList = [CameraInfo(id: "c1", name: "FaceTime")]
     var lastIndex: Int?
-    func cameras() -> [CameraInfo] { cameraList }
+    var camerasCalls = 0
+    func cameras() -> [CameraInfo] {
+        camerasCalls += 1
+        return cameraList
+    }
 
     func openPreview(cameraID: String?, preset: VideoPreset) async throws {
         calls.append("preview \(preset.rawValue)")
