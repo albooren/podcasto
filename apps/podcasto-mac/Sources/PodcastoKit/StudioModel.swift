@@ -31,6 +31,9 @@ public final class StudioModel: ObservableObject {
     @Published public var errorMessage: String?
     @Published public private(set) var notice: String?
 
+    /// The open guest room, told when recording starts and stops and when markers are added.
+    public weak var room: (any RoomRecordingLink)?
+
     private let engine: any EngineAPI
     private let defaults: UserDefaults
     private let synthetic: Int?
@@ -132,6 +135,7 @@ public final class StudioModel: ObservableObject {
                 reason: "Podcasto kayıt yapıyor"
             )
             phase = .recording
+            room?.recordingStarted(sessionId: UUID().uuidString)
         } catch {
             errorMessage = error.localizedDescription
         }
@@ -165,6 +169,7 @@ public final class StudioModel: ObservableObject {
             self.activity = nil
         }
         meters = meters.map { _ in MeterReading() }
+        room?.recordingStopped()
         do {
             phase = .finished(try session.stop())
         } catch {
@@ -194,6 +199,7 @@ public final class StudioModel: ObservableObject {
         guard phase == .recording, let session else { return }
         do {
             markers.append(try session.addMarker(""))
+            room?.markerAdded(label: "")
         } catch {
             errorMessage = error.localizedDescription
         }

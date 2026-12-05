@@ -6,6 +6,8 @@ import SwiftUI
 struct PodcastoApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = StudioModel(synthetic: PodcastoApp.syntheticChannels)
+    @StateObject private var room = RoomModel()
+    @StateObject private var join = JoinModel(sessionsRoot: FileManager.default.homeDirectoryForCurrentUser)
 
     /// `PODCASTO_SYNTHETIC=2` records a test tone instead of a microphone (demos, testing).
     static var syntheticChannels: Int? {
@@ -14,13 +16,20 @@ struct PodcastoApp: App {
 
     var body: some Scene {
         Window("Podcasto", id: "studio") {
-            StudioView(model: model)
+            StudioView(model: model, room: room)
                 .frame(minWidth: 820, minHeight: 560)
-                .onAppear { appDelegate.model = model }
+                .onAppear {
+                    appDelegate.model = model
+                    appDelegate.room = room
+                    appDelegate.join = join
+                }
+                .background(OpenJoinBridge(delegate: appDelegate))
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                OpenJoinButton()
+            }
             CommandMenu("Kayıt") {
                 Button("İşaret ekle") { model.addMarker() }
                     .keyboardShortcut("m", modifiers: .command)
@@ -29,6 +38,11 @@ struct PodcastoApp: App {
                     .keyboardShortcut("r", modifiers: [.command, .shift])
             }
         }
+
+        Window("Davete katıl", id: "join") {
+            JoinView(join: join, studio: model)
+        }
+        .windowResizability(.contentSize)
 
         Settings {
             SettingsView(model: model)
@@ -44,22 +58,70 @@ func reveal(_ url: URL) {
     }
 }
 
+private struct OpenJoinButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Davete katıl…") { openWindow(id: "join") }
+            .keyboardShortcut("j", modifiers: .command)
+    }
+}
+
+/// Gives the app delegate a way to open the join window when a link arrives.
+private struct OpenJoinBridge: View {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear.onAppear { delegate.openJoin = { openWindow(id: "join") } }
+    }
+}
+
 /// Quitting during a recording asks first, and then stops the recording cleanly so the
 /// files are finalized.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: StudioModel?
+    weak var room: RoomModel?
+    weak var join: JoinModel?
+    var openJoin: (() -> Void)?
+    /// A link that arrived before the window was ready.
+    private var pendingLink: String?
+
+    /// `podcasto://join?…` links (clicked in a browser, Messages, …).
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard let url = urls.first(where: { $0.scheme == "podcasto" }) else { return }
+        if let join, join.phase == .greenRoom {
+            join.link = url.absoluteString
+        } else if join == nil {
+            pendingLink = url.absoluteString
+        }
+        openJoin?()
+        NSApp.activate()
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if let link = pendingLink, let join {
+            pendingLink = nil
+            if join.phase == .greenRoom { join.link = link }
+            openJoin?()
+        }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let model, model.isRecording else { return .terminateNow }
-        let alert = NSAlert()
-        alert.messageText = "Kayıt sürüyor"
-        alert.informativeText = "Çıkarsanız kayıt durdurulur ve dosyalar kapatılır."
-        alert.addButton(withTitle: "Vazgeç")
-        alert.addButton(withTitle: "Durdur ve çık")
-        alert.alertStyle = .warning
-        guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
-        model.stop()
+        if let model, model.isRecording {
+            let alert = NSAlert()
+            alert.messageText = "Kayıt sürüyor"
+            alert.informativeText = "Çıkarsanız kayıt durdurulur ve dosyalar kapatılır."
+            alert.addButton(withTitle: "Vazgeç")
+            alert.addButton(withTitle: "Durdur ve çık")
+            alert.alertStyle = .warning
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+            model.stop()
+        }
+        // Leaving finalizes a guest's local recording; closing the room tells guests.
+        join?.leave()
+        room?.close()
         return .terminateNow
     }
 

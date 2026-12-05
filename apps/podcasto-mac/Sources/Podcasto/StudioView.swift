@@ -5,6 +5,7 @@ import SwiftUI
 
 struct StudioView: View {
     @ObservedObject var model: StudioModel
+    @ObservedObject var room: RoomModel
 
     var body: some View {
         VStack(spacing: 0) {
@@ -30,6 +31,7 @@ struct StudioView: View {
                         ChannelsPanel(model: model)
                             .frame(maxWidth: .infinity)
                         VStack(spacing: 14) {
+                            GuestsPanel(room: room, studio: model)
                             HealthPanel(model: model)
                             MarkersPanel(model: model)
                         }

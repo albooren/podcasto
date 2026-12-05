@@ -18,6 +18,9 @@ use recorder::source::{AudioSource, SyntheticSource};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod room;
+pub use room::*;
+
 /// An active recording. Opaque to C; freed by [`podcasto_stop`].
 pub struct PodcastoRecorder {
     recorder: Recorder,

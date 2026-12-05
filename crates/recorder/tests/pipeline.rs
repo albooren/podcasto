@@ -547,3 +547,31 @@ fn set_marker_label_rejects_unknown_index() {
     assert!(matches!(err, RecorderError::NoSuchMarker(3)), "{err}");
     rec.stop().unwrap();
 }
+
+// ---- remote guests: sync data in session.json ----
+
+#[test]
+fn remote_info_and_clock_are_saved() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("guest");
+    let cfg = RecordConfig {
+        remote: Some(recorder::manifest::RemoteInfo {
+            room_id: "room1".into(),
+            participant_id: 3,
+            host_start_ns: 777,
+            clock_offset_ns: None,
+            clock_rtt_ns: None,
+        }),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    rec.set_remote_clock(-1_500, 2_000);
+    thread::sleep(Duration::from_millis(100));
+    rec.stop().unwrap();
+    let remote = SessionManifest::read(&out).unwrap().remote.unwrap();
+    assert_eq!(remote.room_id, "room1");
+    assert_eq!(remote.participant_id, 3);
+    assert_eq!(remote.host_start_ns, 777);
+    assert_eq!(remote.clock_offset_ns, Some(-1_500));
+    assert_eq!(remote.clock_rtt_ns, Some(2_000));
+}

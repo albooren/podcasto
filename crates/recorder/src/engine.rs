@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 
 use crate::RecorderError;
-use crate::manifest::{MANIFEST_FILE, Marker, SessionManifest, SessionState};
+use crate::manifest::{MANIFEST_FILE, Marker, RemoteInfo, SessionManifest, SessionState};
 use crate::sink::{CaptureReceiver, SinkStats, capture_channel};
 use crate::source::AudioSource;
 use crate::tracks::{BIT_DEPTH, MAX_WAV_FRAMES, SAMPLE_RATE, TrackSet, TrackSpec, track_file_name};
@@ -27,6 +27,8 @@ pub struct RecordConfig {
     pub out_dir: PathBuf,
     /// Episode title, stored in `session.json`.
     pub title: Option<String>,
+    /// Set when recording as a guest in a host's room.
+    pub remote: Option<RemoteInfo>,
     /// One label per channel; empty means `ch1..chN`.
     pub labels: Vec<String>,
     /// Ring buffer length between the audio callback and the writer.
@@ -44,6 +46,7 @@ impl Default for RecordConfig {
         RecordConfig {
             out_dir: PathBuf::new(),
             title: None,
+            remote: None,
             labels: Vec::new(),
             ring_seconds: 2.0,
             flush_interval: Duration::from_secs(1),
@@ -86,6 +89,7 @@ pub struct Recorder {
     channels: u16,
     dir: PathBuf,
     markers: Arc<Mutex<Vec<Marker>>>,
+    remote_clock: Arc<Mutex<Option<(i64, u64)>>>,
     source: Box<dyn AudioSource>,
     stop: Arc<AtomicBool>,
     stats: Arc<SinkStats>,
@@ -203,6 +207,7 @@ impl Recorder {
             gaps: Vec::new(),
             xruns: 0,
             markers: Vec::new(),
+            remote: cfg.remote.clone(),
             state: SessionState::Recording,
             stop_reason: None,
         };
@@ -212,6 +217,7 @@ impl Recorder {
         let (sink, receiver, stats) = capture_channel(usize::from(channels), ring_frames);
         let stop = Arc::new(AtomicBool::new(false));
         let markers = Arc::new(Mutex::new(Vec::new()));
+        let remote_clock = Arc::new(Mutex::new(None));
         let writer = {
             let job = WriterJob {
                 dir: cfg.out_dir.clone(),
@@ -228,6 +234,7 @@ impl Recorder {
                 stats: Arc::clone(&stats),
                 stop: Arc::clone(&stop),
                 markers: Arc::clone(&markers),
+                remote_clock: Arc::clone(&remote_clock),
             };
             thread::Builder::new()
                 .name("podcasto-writer".to_string())
@@ -251,6 +258,7 @@ impl Recorder {
             channels,
             dir: cfg.out_dir.clone(),
             markers,
+            remote_clock,
             source,
             stop,
             stats,
@@ -289,6 +297,11 @@ impl Recorder {
         let mut markers = self.lock_markers();
         markers.push(marker.clone());
         (markers.len() - 1, marker)
+    }
+
+    /// Latest host clock offset and its round trip; saved at the next checkpoint.
+    pub fn set_remote_clock(&self, offset_ns: i64, rtt_ns: u64) {
+        *self.remote_clock.lock().unwrap_or_else(|e| e.into_inner()) = Some((offset_ns, rtt_ns));
     }
 
     /// Renames the marker at `index` (in the order they were added).
@@ -352,6 +365,7 @@ struct WriterJob {
     stats: Arc<SinkStats>,
     stop: Arc<AtomicBool>,
     markers: Arc<Mutex<Vec<Marker>>>,
+    remote_clock: Arc<Mutex<Option<(i64, u64)>>>,
 }
 
 impl WriterJob {
@@ -424,6 +438,11 @@ impl WriterJob {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone();
+        let clock = *self.remote_clock.lock().unwrap_or_else(|e| e.into_inner());
+        if let (Some(remote), Some((offset, rtt))) = (self.manifest.remote.as_mut(), clock) {
+            remote.clock_offset_ns = Some(offset);
+            remote.clock_rtt_ns = Some(rtt);
+        }
     }
 
     fn publish_progress(&self) {

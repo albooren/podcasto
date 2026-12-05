@@ -31,6 +31,19 @@ pub struct Marker {
     pub label: String,
 }
 
+/// Set when this recording was made as a guest in a host's room: what the merge needs
+/// to put it on the host's timeline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoteInfo {
+    pub room_id: String,
+    pub participant_id: u32,
+    /// The host's clock when the host started recording.
+    pub host_start_ns: u64,
+    /// `host clock = this Mac's clock + offset`, from the lowest-RTT ping so far.
+    pub clock_offset_ns: Option<i64>,
+    pub clock_rtt_ns: Option<u64>,
+}
+
 /// Everything later stages (sync, merge) need to know about a local recording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionManifest {
@@ -56,6 +69,8 @@ pub struct SessionManifest {
     pub xruns: u64,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    #[serde(default)]
+    pub remote: Option<RemoteInfo>,
     pub state: SessionState,
     pub stop_reason: Option<String>,
 }
@@ -104,6 +119,7 @@ pub(crate) mod tests_support {
             gaps: Vec::new(),
             xruns: 0,
             markers: Vec::new(),
+            remote: None,
             state: SessionState::Recording,
             stop_reason: None,
         }
