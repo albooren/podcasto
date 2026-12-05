@@ -348,10 +348,12 @@ public final class StudioModel: ObservableObject {
 
     /// Adds this moment to `history`: this Mac's channels, then the guests' live levels
     /// (linear peaks). Called on every poll while the take runs.
-    public func recordHistory(guests: [(name: String, level: Float)]) {
+    public func recordHistory(guests: [(id: UInt32, name: String, level: Float)]) {
         guard phase == .recording, let s = status else { return }
-        let channels = meters.indices.map { (name: channelTitle($0), level: LevelScale.fraction(dB: meters[$0].level)) }
-        let others = guests.map { (name: $0.name, level: LevelScale.fraction(peak: $0.level)) }
+        let channels = meters.indices.map {
+            (key: "c\($0)", name: channelTitle($0), level: LevelScale.fraction(dB: meters[$0].level))
+        }
+        let others = guests.map { (key: "g\($0.id)", name: $0.name, level: LevelScale.fraction(peak: $0.level)) }
         history.push(channels + others, at: Double(s.timelineFrames) / Double(sampleRate))
     }
 

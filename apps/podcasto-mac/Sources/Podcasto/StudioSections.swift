@@ -115,7 +115,7 @@ struct GuestStrips: View {
     }
 
     private func strip(_ guest: GuestRow, index: Int) -> some View {
-        let name = guest.name.isEmpty ? "Konuk \(guest.id)" : guest.name
+        let name = guest.displayName
         let reading = StripStyle.reading(peak: guest.level)
         let waiting = guest.badge == .waiting
         return PersonStrip(
@@ -398,7 +398,7 @@ struct HistoryCard: View {
             }
             HStack(alignment: .top, spacing: 10) {
                 VStack(alignment: .leading, spacing: 0) {
-                    ForEach(lanes, id: \.name) { lane in
+                    ForEach(lanes, id: \.key) { lane in
                         Text(lane.name)
                             .font(.system(size: 12, weight: .bold))
                             .lineLimit(1)
