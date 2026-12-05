@@ -518,31 +518,30 @@ impl Pump {
         }));
     }
 
+    fn on_event(&mut self, event: &GuestEvent) {
+        match event {
+            GuestEvent::StartRecording {
+                session_id,
+                title,
+                host_start_ns,
+            } => self.start(session_id.clone(), title.clone(), *host_start_ns),
+            // The host sends this only when it is not recording (live, or on reconnect with
+            // the last take it stopped). Whatever runs here, possibly an earlier take missed
+            // while offline, has ended at the host too.
+            GuestEvent::StopRecording { .. } => self.stop_active(),
+            GuestEvent::Removed => self.stop_active(),
+            GuestEvent::Marker { label } => {
+                if let Some(a) = &self.active {
+                    a.recorder.add_marker(label);
+                }
+            }
+            _ => {}
+        }
+    }
+
     fn tick(&mut self) {
         for event in self.guest.poll_events() {
-            match &event {
-                GuestEvent::StartRecording {
-                    session_id,
-                    title,
-                    host_start_ns,
-                } => self.start(session_id.clone(), title.clone(), *host_start_ns),
-                GuestEvent::StopRecording { session_id } => {
-                    if self
-                        .active
-                        .as_ref()
-                        .is_some_and(|a| &a.session_id == session_id)
-                    {
-                        self.stop_active();
-                    }
-                }
-                GuestEvent::Removed => self.stop_active(),
-                GuestEvent::Marker { label } => {
-                    if let Some(a) = &self.active {
-                        a.recorder.add_marker(label);
-                    }
-                }
-                _ => {}
-            }
+            self.on_event(&event);
             self.emit(to_value(&event).unwrap_or(Value::Null));
         }
         let mut self_stopped = false;
@@ -764,5 +763,47 @@ pub unsafe extern "C" fn podcasto_room_guest_close(h: *mut PodcastoRoomGuest) {
     if !h.is_null() {
         // SAFETY: came from Box::into_raw.
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(h) })));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stop_for_a_later_take_stops_a_recording_missed_while_offline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = RoomHost::start(HostConfig {
+            bind: "127.0.0.1:0".parse().unwrap(),
+            title: "t".into(),
+        })
+        .unwrap();
+        let invite = host.invite(vec![host.local_addr().to_string()]);
+        let mut pump = Pump {
+            cfg: GuestCfg {
+                link: String::new(),
+                name: "Deniz".into(),
+                sessions_root: tmp.path().into(),
+                device: None,
+                synthetic: Some(1),
+                allow_silence: true,
+            },
+            room_id: "r".into(),
+            guest: Arc::new(RoomGuest::connect(invite, "Deniz".into())),
+            outbox: Arc::default(),
+            active: None,
+        };
+        pump.on_event(&GuestEvent::StartRecording {
+            session_id: "A".into(),
+            title: "T".into(),
+            host_start_ns: 1,
+        });
+        assert!(pump.active.is_some());
+        // Offline through the end of A and a whole take B: on reconnect the host only
+        // reports that B stopped. Nothing is recording at the host, so A must stop.
+        pump.on_event(&GuestEvent::StopRecording {
+            session_id: "B".into(),
+        });
+        assert!(pump.active.is_none());
     }
 }

@@ -76,6 +76,8 @@ pub struct StatusReport {
 #[derive(Default)]
 struct State {
     participant_id: Option<u32>,
+    /// The host's secret for coming back as `participant_id`.
+    resume: Option<String>,
     conn: Option<Connection>,
     tx: Option<UnboundedSender<ControlMsg>>,
     events: Vec<GuestEvent>,
@@ -228,6 +230,8 @@ impl Drop for RoomGuest {
 
 async fn run(shared: Arc<Shared>) {
     let mut attempt = 0usize;
+    // Repeated failures are reported once; a new reason (e.g. a certificate change) again.
+    let mut last_reported: Option<String> = None;
     while !shared.ended.load(Ordering::SeqCst) {
         match session(&shared).await {
             Outcome::Ended => break,
@@ -240,8 +244,9 @@ async fn run(shared: Arc<Shared>) {
                 }
                 if was_connected {
                     attempt = 0;
-                    shared.event(GuestEvent::Disconnected { reason });
-                } else if attempt == 0 {
+                }
+                if was_connected || last_reported.as_deref() != Some(reason.as_str()) {
+                    last_reported = Some(reason.clone());
                     shared.event(GuestEvent::Disconnected { reason });
                 }
                 let wait = BACKOFF[attempt.min(BACKOFF.len() - 1)];
@@ -263,6 +268,7 @@ async fn dial(shared: &Shared) -> Result<Connection, Outcome> {
             was_connected: false,
         })?;
     let mut last = "Host'a ulaşılamadı.".to_string();
+    let mut saw_mismatch = false;
     for addr in &shared.invite.addrs {
         let Ok(resolved) = tokio::net::lookup_host(addr.as_str()).await else {
             last = format!("{addr} çözümlenemedi.");
@@ -277,6 +283,7 @@ async fn dial(shared: &Shared) -> Result<Connection, Outcome> {
             let Ok(endpoint) = quinn::Endpoint::client(bind) else {
                 continue;
             };
+            mismatch.store(false, Ordering::SeqCst);
             let Ok(connecting) = endpoint.connect_with(cfg.clone(), sa, SERVER_NAME) else {
                 continue;
             };
@@ -286,12 +293,19 @@ async fn dial(shared: &Shared) -> Result<Connection, Outcome> {
                 Err(_) => last = format!("{addr}: zaman aşımı"),
             }
             if mismatch.load(Ordering::SeqCst) {
-                shared.event(GuestEvent::Rejected {
-                    reason: FINGERPRINT_MISMATCH.into(),
-                });
-                return Err(Outcome::Ended);
+                saw_mismatch = true;
+                last = FINGERPRINT_MISMATCH.into();
             }
         }
+    }
+    // Before admission a wrong certificate is final. After it, it is treated like an
+    // outage (the host restarted, or another machine took its address): a guest who may
+    // be recording keeps recording and keeps trying until they leave.
+    if saw_mismatch && shared.lock().participant_id.is_none() {
+        shared.event(GuestEvent::Rejected {
+            reason: FINGERPRINT_MISMATCH.into(),
+        });
+        return Err(Outcome::Ended);
     }
     Err(Outcome::Lost {
         reason: last,
@@ -311,10 +325,15 @@ async fn session(shared: &Arc<Shared>) -> Outcome {
     let Ok((mut send, mut recv)) = conn.open_bi().await else {
         return lost("Kontrol kanalı açılamadı.".into());
     };
+    let (participant_id, resume) = {
+        let st = shared.lock();
+        (st.participant_id, st.resume.clone())
+    };
     let hello = ControlMsg::Hello {
         room_id: shared.invite.room_id.clone(),
         token: shared.invite.token.clone(),
-        participant_id: shared.lock().participant_id,
+        participant_id,
+        resume,
         name: shared.name.clone(),
     };
     if proto::write_frame(&mut send, &hello).await.is_err() {
@@ -328,8 +347,13 @@ async fn session(shared: &Arc<Shared>) -> Outcome {
         ControlMsg::Welcome {
             participant_id,
             state,
+            resume,
         } => {
-            shared.lock().participant_id = Some(participant_id);
+            {
+                let mut st = shared.lock();
+                st.participant_id = Some(participant_id);
+                st.resume = Some(resume);
+            }
             shared.event(GuestEvent::Connected { participant_id });
             state
         }

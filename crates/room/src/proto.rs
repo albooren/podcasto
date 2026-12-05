@@ -28,12 +28,18 @@ pub enum ControlMsg {
         room_id: String,
         token: String,
         participant_id: Option<u32>,
+        /// The secret from `Welcome`, proving this is the same guest coming back.
+        #[serde(default)]
+        resume: Option<String>,
         name: String,
     },
     /// Host → guest: accepted on the connection level; `state` is `waiting` or `admitted`.
     Welcome {
         participant_id: u32,
         state: String,
+        /// Per-guest secret to present when reconnecting.
+        #[serde(default)]
+        resume: String,
     },
     Rejected {
         reason: String,

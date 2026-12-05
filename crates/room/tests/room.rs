@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use room::guest::{GuestEvent, RoomGuest, StatusReport};
 use room::host::{HostConfig, HostEvent, RoomHost};
 use room::invite::Invite;
+use room::proto::{ControlMsg, read_frame, write_frame};
 
 const WAIT: Duration = Duration::from_secs(8);
 
@@ -342,5 +343,148 @@ fn clock_offset_is_measured() {
     assert!(
         offset.offset_ns.unsigned_abs() <= offset.rtt_ns,
         "{offset:?}"
+    );
+}
+
+/// A raw QUIC client that speaks the control protocol by hand.
+async fn raw_client(h: &RoomHost) -> (quinn::Connection, quinn::SendStream, quinn::RecvStream) {
+    let inv = invite(h);
+    let (cfg, _) = room::tls::pinned_client_config(inv.fingerprint).unwrap();
+    let ep = quinn::Endpoint::client("127.0.0.1:0".parse().unwrap()).unwrap();
+    let conn = ep
+        .connect_with(cfg, h.local_addr(), room::tls::SERVER_NAME)
+        .unwrap()
+        .await
+        .unwrap();
+    let (send, recv) = conn.open_bi().await.unwrap();
+    (conn, send, recv)
+}
+
+fn hello(
+    h: &RoomHost,
+    participant_id: Option<u32>,
+    resume: Option<String>,
+    name: &str,
+) -> ControlMsg {
+    let inv = invite(h);
+    ControlMsg::Hello {
+        room_id: inv.room_id,
+        token: inv.token,
+        participant_id,
+        resume,
+        name: name.into(),
+    }
+}
+
+#[test]
+fn invite_holder_cannot_take_over_an_admitted_guest() {
+    let h = host();
+    let mut hs = Vec::new();
+    let (g, _gs, pid) = admitted_guest(&h, &mut hs, "Deniz");
+    hs.clear();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let welcome = rt.block_on(async {
+        let (_conn, mut send, mut recv) = raw_client(&h).await;
+        write_frame(&mut send, &hello(&h, Some(pid), None, "Mallory"))
+            .await
+            .unwrap();
+        let first = read_frame(&mut recv).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        first
+    });
+    let ControlMsg::Welcome {
+        participant_id,
+        state,
+        ..
+    } = welcome
+    else {
+        panic!("expected welcome, got {welcome:?}")
+    };
+    assert_ne!(participant_id, pid);
+    assert_eq!(state, "waiting");
+    wait_for(
+        &mut hs,
+        || h.poll_events(),
+        |e| matches!(e, HostEvent::GuestWaiting { name, .. } if name == "Mallory"),
+    );
+    assert!(
+        !hs.iter()
+            .any(|e| matches!(e, HostEvent::GuestReconnected { .. })),
+        "{hs:?}"
+    );
+    // The real guest is untouched.
+    g.send_audio(1, b"me");
+    assert_eq!(wait_audio(|| h.recv_audio()), (pid, 1, b"me".to_vec()));
+}
+
+#[test]
+fn flooding_pings_without_reading_closes_only_that_connection() {
+    let h = host();
+    let mut hs = Vec::new();
+    let (g, _gs, pid) = admitted_guest(&h, &mut hs, "Selin");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    rt.block_on(async {
+        let (conn, mut send, _recv) = raw_client(&h).await;
+        write_frame(&mut send, &hello(&h, None, None, "Flood"))
+            .await
+            .unwrap();
+        let flood = async {
+            for id in 0u64..2_000_000 {
+                if write_frame(&mut send, &ControlMsg::Ping { id, t0: 0 })
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        };
+        let closed = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(flood, conn.closed());
+        })
+        .await;
+        assert!(
+            closed.is_ok(),
+            "host kept buffering for a client that never reads"
+        );
+    });
+    g.send_audio(2, b"ok");
+    assert_eq!(wait_audio(|| h.recv_audio()), (pid, 2, b"ok".to_vec()));
+}
+
+#[test]
+fn admitted_guest_meeting_another_certificate_keeps_trying() {
+    let h1 = host();
+    let addr = h1.local_addr();
+    let mut hs = Vec::new();
+    let (g, mut gs, _) = admitted_guest(&h1, &mut hs, "Ece");
+    drop(h1);
+    wait_for(
+        &mut gs,
+        || g.poll_events(),
+        |e| matches!(e, GuestEvent::Disconnected { .. }),
+    );
+    gs.clear();
+    let mut h2 = None;
+    for _ in 0..50 {
+        if let Ok(h) = RoomHost::start(HostConfig {
+            bind: addr,
+            title: "başka".into(),
+        }) {
+            h2 = Some(h);
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let _h2 = h2.expect("could not rebind the port");
+    wait_for(
+        &mut gs,
+        || g.poll_events(),
+        |e| matches!(e, GuestEvent::Disconnected { reason } if reason.contains("sertifika")),
+    );
+    thread::sleep(Duration::from_millis(500));
+    gs.extend(g.poll_events());
+    assert!(
+        !gs.iter().any(|e| matches!(e, GuestEvent::Rejected { .. })),
+        "{gs:?}"
     );
 }

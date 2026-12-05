@@ -10,6 +10,7 @@ async fn frame_round_trip() {
         room_id: "r1".into(),
         token: "secret".into(),
         participant_id: Some(3),
+        resume: Some("abc".into()),
         name: "Çağrı".into(),
     };
     let mut buf = Vec::new();

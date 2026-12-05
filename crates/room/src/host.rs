@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use quinn::{Connection, VarInt};
 use serde::Serialize;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::error::TrySendError;
+use tokio::sync::mpsc::{Sender, channel};
 
 use crate::invite::Invite;
 use crate::proto::{self, ControlMsg, MAX_AUDIO_PAYLOAD, ParticipantInfo};
@@ -16,6 +17,9 @@ use crate::{RoomError, now_ns, push_audio, runtime};
 
 const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_NAME_CHARS: usize = 60;
+/// Control messages waiting for one guest. A guest that lets this fill up is not reading
+/// its control stream; it is disconnected instead of growing the host's memory.
+const CONTROL_QUEUE: usize = 1024;
 /// Participant id of the host itself in audio datagrams.
 pub const HOST_ID: u32 = 0;
 
@@ -81,14 +85,15 @@ struct Participant {
     state: PState,
     muted: bool,
     conn: Option<Connection>,
-    tx: Option<UnboundedSender<ControlMsg>>,
+    tx: Option<Sender<ControlMsg>>,
+    /// Secret the guest must show to come back as this participant.
+    resume: String,
 }
 
 impl Participant {
     fn send(&self, msg: ControlMsg) {
-        if let Some(tx) = &self.tx {
-            // A closed channel means the connection is going away; reconnect catches up.
-            let _ = tx.send(msg);
+        if let (Some(tx), Some(conn)) = (&self.tx, &self.conn) {
+            queue(tx, conn, msg);
         }
     }
 
@@ -395,6 +400,18 @@ impl Drop for RoomHost {
     }
 }
 
+/// Queues a control message; a closed channel means the connection is going away (the
+/// reconnect catches up), a full one means the guest stopped reading: drop it.
+fn queue(tx: &Sender<ControlMsg>, conn: &Connection, msg: ControlMsg) {
+    if let Err(TrySendError::Full(_)) = tx.try_send(msg) {
+        conn.close(VarInt::from_u32(4), b"control stream not read");
+    }
+}
+
+fn new_resume_secret() -> String {
+    hex::encode(rand::random::<[u8; 16]>())
+}
+
 fn clean_name(name: &str) -> String {
     let name: String = name
         .trim()
@@ -413,18 +430,26 @@ fn clean_name(name: &str) -> String {
 fn register(
     shared: &Shared,
     asked: Option<u32>,
+    resume: Option<&str>,
     name: &str,
     conn: &Connection,
-    tx: &UnboundedSender<ControlMsg>,
+    tx: &Sender<ControlMsg>,
 ) -> u32 {
     let mut st = shared.lock();
     let recording = st.recording.clone();
     let last_stopped = st.last_stopped.clone();
+    // Coming back as an existing participant needs that participant's secret; anyone else
+    // with the link (whose token is shared) is a new guest who waits for admission.
     if let Some(pid) = asked
         && let Some(p) = st.participants.get_mut(&pid)
+        && resume.is_some_and(|r| r == p.resume)
     {
         let was = p.state;
-        p.conn = Some(conn.clone());
+        if let Some(old) = p.conn.replace(conn.clone())
+            && old.stable_id() != conn.stable_id()
+        {
+            old.close(VarInt::from_u32(5), b"replaced by a newer connection");
+        }
         p.tx = Some(tx.clone());
         p.state = if was == PState::Waiting {
             PState::Waiting
@@ -434,6 +459,7 @@ fn register(
         p.send(ControlMsg::Welcome {
             participant_id: pid,
             state: p.state.as_str().into(),
+            resume: p.resume.clone(),
         });
         if p.state == PState::Admitted {
             if p.muted {
@@ -465,10 +491,12 @@ fn register(
         muted: false,
         conn: Some(conn.clone()),
         tx: Some(tx.clone()),
+        resume: new_resume_secret(),
     };
     p.send(ControlMsg::Welcome {
         participant_id: pid,
         state: "waiting".into(),
+        resume: p.resume.clone(),
     });
     st.events.push(HostEvent::GuestWaiting {
         participant_id: pid,
@@ -489,6 +517,7 @@ async fn serve(shared: Arc<Shared>, conn: Connection) {
         room_id,
         token,
         participant_id,
+        resume,
         name,
     })) = hello
     else {
@@ -504,8 +533,15 @@ async fn serve(shared: Arc<Shared>, conn: Connection) {
         conn.close(VarInt::from_u32(2), b"rejected");
         return;
     }
-    let (tx, mut rx) = unbounded_channel::<ControlMsg>();
-    let pid = register(&shared, participant_id, &name, &conn, &tx);
+    let (tx, mut rx) = channel::<ControlMsg>(CONTROL_QUEUE);
+    let pid = register(
+        &shared,
+        participant_id,
+        resume.as_deref(),
+        &name,
+        &conn,
+        &tx,
+    );
 
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
@@ -537,20 +573,18 @@ async fn serve(shared: Arc<Shared>, conn: Connection) {
     disconnected(&shared, pid, &conn);
 }
 
-fn handle(
-    shared: &Shared,
-    pid: u32,
-    conn: &Connection,
-    tx: &UnboundedSender<ControlMsg>,
-    msg: ControlMsg,
-) {
+fn handle(shared: &Shared, pid: u32, conn: &Connection, tx: &Sender<ControlMsg>, msg: ControlMsg) {
     match msg {
         ControlMsg::Ping { id, t0 } => {
-            let _ = tx.send(ControlMsg::Pong {
-                id,
-                t0,
-                t1: now_ns(),
-            });
+            queue(
+                tx,
+                conn,
+                ControlMsg::Pong {
+                    id,
+                    t0,
+                    t1: now_ns(),
+                },
+            );
         }
         ControlMsg::SetMuted { muted } => {
             let mut st = shared.lock();
