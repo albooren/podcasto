@@ -35,6 +35,34 @@ public struct GuestRecordingStatus: Codable, Equatable, Sendable {
     public var state: String
 }
 
+/// A guest's files for a take as the host receives them.
+public struct GuestTransferStatus: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var receivedBytes: UInt64
+    public var filesDone: UInt32
+    public var filesTotal: UInt32
+    /// `receiving`, `done` or `refused`.
+    public var state: String
+    public var message: String?
+}
+
+/// The guest's upload of a take.
+public struct TransferProgress: Codable, Equatable, Sendable {
+    public var sessionId: String
+    public var ackedBytes: UInt64
+    public var totalBytes: UInt64
+    public var done: Bool
+    public var failure: String?
+
+    public init(sessionId: String, ackedBytes: UInt64, totalBytes: UInt64, done: Bool, failure: String?) {
+        self.sessionId = sessionId
+        self.ackedBytes = ackedBytes
+        self.totalBytes = totalBytes
+        self.done = done
+        self.failure = failure
+    }
+}
+
 public enum HostRoomEvent: Equatable, Sendable {
     case guestWaiting(UInt32, name: String)
     case guestAdmitted(UInt32)
@@ -43,6 +71,7 @@ public enum HostRoomEvent: Equatable, Sendable {
     case guestReconnected(UInt32)
     case guestMuted(UInt32, muted: Bool)
     case guestStatus(UInt32, GuestRecordingStatus)
+    case guestTransfer(UInt32, GuestTransferStatus)
     case unknown(String)
 }
 
@@ -61,6 +90,7 @@ public enum GuestRoomEvent: Equatable, Sendable {
     case recordingStarted(sessionId: String, dir: String)
     case recordingStopped(sessionId: String, dir: String, summary: SessionSummary?)
     case recordingError(sessionId: String, message: String)
+    case transferProgress(TransferProgress)
     case unknown(String)
 }
 
@@ -79,6 +109,9 @@ public struct ClockOffset: Codable, Equatable, Sendable {
 public struct GuestPoll: Equatable, Sendable {
     public var events: [GuestRoomEvent]
     public var recording: GuestRecording?
+    public var transfer: TransferProgress?
+    /// Something still has to reach the host.
+    public var pending: Bool
     public var muted: Bool
     public var participantId: UInt32?
     public var clock: ClockOffset?
@@ -119,6 +152,12 @@ private struct RawEvent: Decodable {
     var dir: String?
     var message: String?
     var summary: SessionSummary?
+    var receivedBytes: UInt64?
+    var filesDone: UInt32?
+    var filesTotal: UInt32?
+    var ackedBytes: UInt64?
+    var totalBytes: UInt64?
+    var done: Bool?
 }
 
 extension HostRoomEvent {
@@ -135,6 +174,10 @@ extension HostRoomEvent {
             self = .guestStatus(pid, GuestRecordingStatus(
                 sessionId: e.sessionId ?? "", elapsedFrames: e.elapsedFrames ?? 0,
                 droppedFrames: e.droppedFrames ?? 0, failure: e.failure, state: e.state ?? ""))
+        case "guest_transfer":
+            self = .guestTransfer(pid, GuestTransferStatus(
+                sessionId: e.sessionId ?? "", receivedBytes: e.receivedBytes ?? 0, filesDone: e.filesDone ?? 0,
+                filesTotal: e.filesTotal ?? 0, state: e.state ?? "", message: e.message))
         default: self = .unknown(e.type)
         }
     }
@@ -160,6 +203,10 @@ extension GuestRoomEvent {
             // A failed stop carries {"error"} instead of a summary.
             self = .recordingStopped(sessionId: sid, dir: e.dir ?? "", summary: e.summary)
         case "recording_error": self = .recordingError(sessionId: sid, message: e.message ?? "")
+        case "transfer_progress":
+            self = .transferProgress(TransferProgress(
+                sessionId: sid, ackedBytes: e.ackedBytes ?? 0, totalBytes: e.totalBytes ?? 0,
+                done: e.done ?? false, failure: e.failure))
         default: self = .unknown(e.type)
         }
     }
@@ -173,8 +220,9 @@ public protocol HostRoomAPI: RoomAudioTransport {
     func reject(_ participantId: UInt32) throws
     func remove(_ participantId: UInt32) throws
     func mute(_ participantId: UInt32) throws
-    /// Returns the host clock value sent to guests.
-    func startRecording(sessionId: String) throws -> UInt64
+    /// Returns the host clock value sent to guests. Guest files for the take go to
+    /// `dir/konuklar/`.
+    func startRecording(sessionId: String, dir: URL?) throws -> UInt64
     func stopRecording() throws
     func marker(_ label: String) throws
     func invite(addrs: [String]) throws -> String
@@ -239,6 +287,8 @@ private struct HostPoll: Decodable {
 private struct RawGuestPoll: Decodable {
     var events: [RawEvent]
     var recording: GuestRecording?
+    var transfer: TransferProgress?
+    var pending: Bool
     var muted: Bool
     var participantId: UInt32?
     var clock: ClockOffset?
@@ -335,10 +385,12 @@ final class FFIHostRoom: HostRoomAPI, @unchecked Sendable {
     func stopRecording() throws { try command(["cmd": "stop_recording"]) }
     func marker(_ label: String) throws { try command(["cmd": "marker", "label": label]) }
 
-    func startRecording(sessionId: String) throws -> UInt64 {
+    func startRecording(sessionId: String, dir: URL?) throws -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
-        let cmd = json(["cmd": "start_recording", "session_id": sessionId])
+        var command: [String: Any] = ["cmd": "start_recording", "session_id": sessionId]
+        if let dir { command["dir"] = dir.path }
+        let cmd = json(command)
         return try takeJSON(StartedAt.self, podcasto_room_host_command(try live(), cmd)).hostStartNs
     }
 
@@ -408,8 +460,8 @@ final class FFIGuestRoom: GuestRoomAPI, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         let p = try takeJSON(RawGuestPoll.self, podcasto_room_guest_events(try live()))
-        return GuestPoll(events: p.events.map(GuestRoomEvent.init), recording: p.recording, muted: p.muted,
-                         participantId: p.participantId, clock: p.clock)
+        return GuestPoll(events: p.events.map(GuestRoomEvent.init), recording: p.recording, transfer: p.transfer,
+                         pending: p.pending, muted: p.muted, participantId: p.participantId, clock: p.clock)
     }
 
     func sendAudio(seq: UInt32, _ data: Data) {

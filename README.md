@@ -163,6 +163,27 @@ Birleştirme aşaması (yol haritası) konuk kayıtlarını bu değerlerle host'
 
 - **Canlı ses aygıtı:** Görüşme sistemin varsayılan giriş ve çıkışını kullanır. Stüdyoda seçilen aygıt yalnızca yerel kayda uygulanır.
 
+### Aktarım
+
+Konuğun kaydı, kayıt sürerken parça parça host'a gönderilir; host kaydı durdurduğunda geriye çoğunlukla yalnızca son birkaç saniye kalır.
+
+```
+~/Music/Podcasto/2026-12-05 19.30 Bölüm 9/      host'un oturumu
+  track-01-sen.wav
+  session.json
+  konuklar/
+    01 Deniz/                                   konuğun dosyaları, aynen
+      track-01-deniz.wav
+      session.json                              remote bölümüyle (saat farkı)
+```
+
+- **Doğrulama:** Konuk kaydı bitince her dosyanın son uzunluğu ve SHA-256 özeti gönderilir. `session.json` en son, bütün izler doğrulandıktan sonra gider; host, manifestin saydığı her iz gelmeden konuğu teslim alınmış saymaz. Host dosyayı `.part` olarak yazar, özeti karşılaştırır ve yalnızca eşleşirse asıl adını verir. Panelde **Teslim alındı ✓** ancak bundan sonra görünür. Özet tutmazsa dosya baştan gönderilir.
+- **Kopma:** Bağlantı koparsa konuk yeniden bağlanınca host'a ne kadarının ulaştığını sorar ve oradan devam eder.
+- **Canlı görüşme önce gelir:** Kayıt sürerken gönderim, dosyaların büyüme hızının iki katıyla sınırlıdır (en az 64 KiB/s); bir kopmadan sonra biriken kısım böylece görüşmeyi boğmadan yetişir. Aynı anda en çok iki parça yolda olur; host bir parçayı 60 saniyede alamazsa yalnızca o parça yeniden gönderilir, görüşme kopmaz. Kayıt bitince gönderim bağlantının izin verdiği hızla sürer.
+- **Host'un diski:** Boş alan 2 GiB'in altına inerse aktarım bekler ("Host'un diskinde yer kalmadı"), host'un kendi kaydı etkilenmez. Yer açılınca kendiliğinden devam eder.
+- **Güvenlik:** Yalnızca kabul edilmiş konuklar, yalnızca host'un başlattığı kayıtlar için ve yalnızca `track-NN-ad.wav` ve `session.json` adlı dosyalar gönderebilir. Konuk klasörünün yerini host belirler. Konuk başına bir kayıtta en çok 64 dosya, dosya başına en çok 4 GiB.
+- **Erken ayrılma:** Gönderim bitmeden **Ayrıl**, **Odayı kapat** ya da uygulamadan çıkış onay ister. Yarım kalan kayıt konuğun Mac'inde durur; konuk klasörünü (Finder'da göster) host'a başka bir yolla gönderebilir.
+
 ## Hızlı başlangıç (CLI)
 
 ```sh
@@ -362,6 +383,9 @@ crates/room/                  uzak katılım: QUIC oda (host) ve bağlantı (kon
   src/host.rs                 RoomHost: kabul, iletme, kayıt komutları
   src/guest.rs                RoomGuest: bağlantı, yeniden bağlanma
   src/net.rs                  bu Mac'in ağ adresleri
+  src/transfer.rs             aktarım: dosya adı kuralları, Inbox (host), Outbox (konuk)
+  src/host_upload.rs          host: kayıt klasörleri, konuk başına gelen kutusu
+  src/guest_upload.rs         konuk: gönderim döngüsü, hız sınırı
 crates/podcasto-ffi/          uygulama için C arayüzü (JSON), include/podcasto.h
   src/room.rs                 oda tutamaçları, konuğun komutla başlayan yerel kaydı
 apps/podcasto-mac/            Podcasto.app (SwiftPM, macOS 14+)
@@ -445,6 +469,7 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 - **Uzak katılım ağı:** NAT geçişi ve aracı sunucu yok. Konuk host'un UDP portuna doğrudan bağlanır: aynı ağda, Tailscale gibi bir VPN üzerinden ya da yönlendirilmiş bir portla. macOS güvenlik duvarı ilk odada gelen bağlantılara izin isteyebilir.
 - **Canlı ses:** Görüşme sistemin varsayılan aygıtlarını kullanır; ses kartıyla kayıt yapan bir host, görüşme için de o kartı Sistem Ayarları'nda varsayılan yapmalıdır. Canlı ses motoru otomatik test edilmiyor (codec, tampon ve karıştırma test ediliyor); uçtan uca ağ akışı Rust testleriyle doğrulanıyor.
 - **Konuk işaretleri:** Host'un işaretleri konuk kaydına eklendiği anda yazılır; sonradan yazılan not konuğa gitmez.
+- **Aktarımın sürdürülmesi:** Uygulama yeniden açıldığında ya da oda kapandığında yarım kalan aktarım devam etmez; dosyalar konuğun Mac'inde kalır ve elle gönderilir.
 
 ## Yol haritası
 
@@ -455,7 +480,7 @@ Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/u
 3. **Host denetimleri:**
    - Herkesi sustur; kayıttan veya kurgudan çıkar.
    - Kamera kapat; talkback, solo, işaret koyma.
-4. **Arka planda aktarım:** Yerel kayıtlar oturum sırasında parça parça host'a yüklenir (QUIC).
+4. **Arka planda aktarım:** Hazır, bkz. [Aktarım](#aktarım).
 5. **Birleştirme:** Saat senkronu, çapraz korelasyon ve sürüklenme (drift) düzeltmesiyle tüm kayıtlar aynı zaman çizgisine hizalanır, ardından teslim paketi oluşturulur.
 6. **Aynı oda kurulumları:** Tek bir ses kartı, birden fazla kamera (yakın planlar ve genel plan), otomatik kamera geçişi.
 7. **Masaüstü arayüzü:** Host stüdyosu, konuk paneli ve konuğun bekleme odası hazır (Podcasto.app).

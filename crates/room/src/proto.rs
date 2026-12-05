@@ -66,6 +66,35 @@ pub enum ControlMsg {
     Marker {
         label: String,
     },
+    /// Guest → host: what do you hold of this take? Answered with `TransferState`.
+    TransferQuery {
+        session_id: String,
+    },
+    /// Guest → host: a file is final. `header` (hex) is its header zone, `sha256` (hex)
+    /// covers the whole file of `length` bytes.
+    TransferFinish {
+        session_id: String,
+        file: String,
+        header: String,
+        length: u64,
+        sha256: String,
+    },
+    /// Host → guest: how much of each file it holds.
+    TransferState {
+        session_id: String,
+        files: Vec<crate::transfer::FileState>,
+    },
+    /// Host → guest: a chunk or final step was not taken.
+    TransferRefused {
+        session_id: String,
+        file: String,
+        refusal: crate::transfer::Refusal,
+    },
+    /// Host → guest: the hash did not match; send the file again from the start.
+    TransferRestart {
+        session_id: String,
+        file: String,
+    },
     /// Guest → host, about once a second while recording or right after it ends.
     RecordingStatus {
         session_id: String,
@@ -138,4 +167,48 @@ pub fn decode_datagram(d: &[u8]) -> Option<(u32, u32, &[u8])> {
     let sender = u32::from_be_bytes(d[0..4].try_into().ok()?);
     let seq = u32::from_be_bytes(d[4..8].try_into().ok()?);
     Some((sender, seq, &d[DATAGRAM_HEADER..]))
+}
+
+/// Precedes the bytes of one chunk on its own unidirectional stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChunkHeader {
+    pub session_id: String,
+    pub file: String,
+    pub offset: u64,
+    pub len: u32,
+}
+
+const MAX_CHUNK_HEADER: usize = 4096;
+
+pub async fn write_chunk<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    header: &ChunkHeader,
+    bytes: &[u8],
+) -> Result<(), FrameError> {
+    let head = serde_json::to_vec(header)?;
+    w.write_all(&(head.len() as u32).to_be_bytes()).await?;
+    w.write_all(&head).await?;
+    w.write_all(bytes).await?;
+    Ok(())
+}
+
+/// Reads a chunk; refuses headers over 4 KiB and payloads over `MAX_CHUNK`.
+pub async fn read_chunk<R: AsyncRead + Unpin>(
+    r: &mut R,
+) -> Result<(ChunkHeader, Vec<u8>), FrameError> {
+    let mut len = [0u8; 4];
+    r.read_exact(&mut len).await?;
+    let len = u32::from_be_bytes(len) as usize;
+    if len > MAX_CHUNK_HEADER {
+        return Err(FrameError::TooLarge(len));
+    }
+    let mut head = vec![0u8; len];
+    r.read_exact(&mut head).await?;
+    let header: ChunkHeader = serde_json::from_slice(&head)?;
+    if header.len as usize > crate::transfer::MAX_CHUNK {
+        return Err(FrameError::TooLarge(header.len as usize));
+    }
+    let mut bytes = vec![0u8; header.len as usize];
+    r.read_exact(&mut bytes).await?;
+    Ok((header, bytes))
 }

@@ -35,6 +35,10 @@ public final class JoinModel: ObservableObject {
     @Published public private(set) var recordingDir: URL?
     @Published public private(set) var recordingProblem: String?
     @Published public private(set) var inputLevel: Float = 0
+    @Published public private(set) var transfer: TransferProgress?
+    @Published public private(set) var hasPendingTransfer = false
+    /// Set when leaving was asked while a transfer is pending; the view confirms.
+    @Published public var confirmLeave = false
     @Published public var errorMessage: String?
 
     private let factory: any RoomFactory
@@ -120,10 +124,29 @@ public final class JoinModel: ObservableObject {
         }
     }
 
-    /// Leaves the room; a running local recording is finalized and kept.
-    public func leave() {
-        guard room != nil else { return }
-        end("Oturumdan ayrıldın. Kayıtların bu Mac'te duruyor.")
+    /// Leaves the room; a running local recording is finalized and kept. While files
+    /// are still on their way to the host it asks first (`confirmLeave`) unless forced.
+    @discardableResult
+    public func leave(force: Bool = false) -> Bool {
+        guard room != nil else { return true }
+        if hasPendingTransfer, !force {
+            confirmLeave = true
+            return false
+        }
+        confirmLeave = false
+        end(hasPendingTransfer
+            ? "Oturumdan ayrıldın. Kayıtların bu Mac'te duruyor; host'a gönderimi tamamlanmadı."
+            : "Oturumdan ayrıldın. Kayıtların bu Mac'te duruyor.")
+        return true
+    }
+
+    /// "Host'a gönderiliyor · %NN", "Host'a gönderildi ✓", or the failure.
+    public var transferText: String? {
+        guard let t = transfer else { return nil }
+        if let failure = t.failure { return "Gönderilemedi: \(failure)" }
+        if t.done { return "Host'a gönderildi ✓" }
+        let percent = t.totalBytes == 0 ? 0 : Int(Double(t.ackedBytes) / Double(t.totalBytes) * 100)
+        return "Host'a gönderiliyor · %\(min(99, percent))"
     }
 
     /// Back to the green room after the call ended.
@@ -136,6 +159,8 @@ public final class JoinModel: ObservableObject {
         reconnecting = false
         muted = false
         consent = false
+        transfer = nil
+        hasPendingTransfer = false
         startPreview()
     }
 
@@ -208,6 +233,8 @@ public final class JoinModel: ObservableObject {
         }
         muted = poll.muted
         audio?.muted = poll.muted
+        transfer = poll.transfer
+        hasPendingTransfer = poll.pending
         if phase == .inCall, let audio { inputLevel = audio.takeInputPeak() }
         if let recording = poll.recording {
             recordingElapsed = formatElapsed(frames: recording.status.timelineFrames)

@@ -58,12 +58,12 @@ void podcasto_string_free(char *s);
 typedef struct PodcastoRoomHost PodcastoRoomHost;
 typedef struct PodcastoRoomGuest PodcastoRoomGuest;
 
-/* {"title", "port"?, "bind"?, "addrs"?} -> handle; *out_json {"room_id","port","addrs","link"} */
+/* {"title", "port"?, "bind"?, "addrs"?, "min_free_bytes"?} -> handle; *out_json {"room_id","port","addrs","link"} */
 PodcastoRoomHost *podcasto_room_host_start(const char *config_json, char **out_json);
-/* {"cmd":"admit"|"reject"|"remove"|"mute","participant_id"} | {"cmd":"start_recording","session_id"}
+/* {"cmd":"admit"|"reject"|"remove"|"mute","participant_id"} | {"cmd":"start_recording","session_id","dir"?}  (guest files go to dir/konuklar/)
  * | {"cmd":"stop_recording"} | {"cmd":"marker","label"} | {"cmd":"invite","addrs":[…]} */
 char *podcasto_room_host_command(PodcastoRoomHost *room, const char *cmd_json);
-/* {"events":[{"type":"guest_waiting"|…}], "participants":[…]} */
+/* {"events":[{"type":"guest_waiting"|…|"guest_transfer"}], "participants":[…]} */
 char *podcasto_room_host_events(PodcastoRoomHost *room);
 void podcasto_room_host_send_audio(PodcastoRoomHost *room, uint32_t seq, const uint8_t *data, size_t len);
 /* Packet length, -1 if none waiting, -2 if it did not fit in cap. */
@@ -78,7 +78,7 @@ char *podcasto_invite_parse(const char *link);
 PodcastoRoomGuest *podcasto_room_guest_join(const char *config_json, char **out_json);
 /* {"cmd":"set_muted","muted"} | {"cmd":"stop_recording"} | {"cmd":"leave"} */
 char *podcasto_room_guest_command(PodcastoRoomGuest *room, const char *cmd_json);
-/* {"events":[…],"recording":{…}|null,"muted","participant_id","clock"} */
+/* {"events":[…],"recording":{…}|null,"transfer":{…}|null,"pending","muted","participant_id","clock"} */
 char *podcasto_room_guest_events(PodcastoRoomGuest *room);
 void podcasto_room_guest_send_audio(PodcastoRoomGuest *room, uint32_t seq, const uint8_t *data, size_t len);
 int32_t podcasto_room_guest_recv_audio(PodcastoRoomGuest *room, uint8_t *buf, size_t cap, uint32_t *sender, uint32_t *seq);

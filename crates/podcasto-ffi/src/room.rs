@@ -48,19 +48,39 @@ struct HostStart {
     /// Addresses to put in the link; default: this Mac's network addresses.
     #[serde(default)]
     addrs: Option<Vec<String>>,
+    /// Guest uploads pause below this much free disk space (default 2 GiB).
+    #[serde(default)]
+    min_free_bytes: Option<u64>,
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
 enum HostCmd {
-    Admit { participant_id: u32 },
-    Reject { participant_id: u32 },
-    Remove { participant_id: u32 },
-    Mute { participant_id: u32 },
-    StartRecording { session_id: String },
+    Admit {
+        participant_id: u32,
+    },
+    Reject {
+        participant_id: u32,
+    },
+    Remove {
+        participant_id: u32,
+    },
+    Mute {
+        participant_id: u32,
+    },
+    /// `dir`: the host's session folder; guest files go to `dir/konuklar/`.
+    StartRecording {
+        session_id: String,
+        #[serde(default)]
+        dir: Option<PathBuf>,
+    },
     StopRecording,
-    Marker { label: String },
-    Invite { addrs: Vec<String> },
+    Marker {
+        label: String,
+    },
+    Invite {
+        addrs: Vec<String>,
+    },
 }
 
 fn default_addrs(host: &RoomHost) -> Vec<String> {
@@ -85,6 +105,9 @@ fn host_start(text: &str) -> Result<(PodcastoRoomHost, Value), String> {
     let host = RoomHost::start(HostConfig {
         bind,
         title: cfg.title,
+        min_free_bytes: cfg
+            .min_free_bytes
+            .unwrap_or(room::host::DEFAULT_MIN_FREE_BYTES),
     })
     .map_err(|e| e.to_string())?;
     let addrs = cfg.addrs.unwrap_or_else(|| default_addrs(&host));
@@ -175,9 +198,9 @@ pub unsafe extern "C" fn podcasto_room_host_command(
                 host.mute(participant_id);
                 json!({})
             }
-            HostCmd::StartRecording { session_id } => {
+            HostCmd::StartRecording { session_id, dir } => {
                 let host_start_ns = now_ns();
-                host.start_recording(&session_id, host_start_ns);
+                host.start_recording(&session_id, host_start_ns, dir);
                 json!({ "host_start_ns": host_start_ns })
             }
             HostCmd::StopRecording => {
@@ -342,6 +365,8 @@ enum GuestCmd {
 struct Outbox {
     events: Vec<Value>,
     recording: Option<Value>,
+    /// The latest upload progress, for the guest's call screen.
+    transfer: Option<Value>,
 }
 
 pub struct PodcastoRoomGuest {
@@ -418,6 +443,8 @@ impl Pump {
             Ok(active) => {
                 self.emit(json!({ "type": "recording_started", "session_id": session_id, "dir": active.dir }));
                 self.report(&session_id, 0, 0, None, "recording");
+                // The take goes to the host while it records.
+                self.guest.upload(&session_id, active.dir.clone());
                 self.active = Some(active);
             }
             Err(message) => {
@@ -484,6 +511,8 @@ impl Pump {
         };
         let status = active.recorder.status();
         let summary = active.recorder.stop();
+        // Final (finished or failed): what is on disk is what the host gets.
+        self.guest.finish_upload(&active.session_id);
         let (state, failure, value) = match &summary {
             Ok(s) => (
                 match s.state {
@@ -542,7 +571,14 @@ impl Pump {
     fn tick(&mut self) {
         for event in self.guest.poll_events() {
             self.on_event(&event);
-            self.emit(to_value(&event).unwrap_or(Value::Null));
+            let value = to_value(&event).unwrap_or(Value::Null);
+            if matches!(event, GuestEvent::TransferProgress { .. }) {
+                self.outbox
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .transfer = Some(value.clone());
+            }
+            self.emit(value);
         }
         let mut self_stopped = false;
         if let Some(a) = &mut self.active {
@@ -691,7 +727,8 @@ pub unsafe extern "C" fn podcasto_room_guest_command(
     })
 }
 
-/// `{"events":[…], "recording": {"session_id","dir","status"} | null, "muted",
+/// `{"events":[…], "recording": {"session_id","dir","status"} | null, "transfer":
+/// {"session_id","acked_bytes","total_bytes","done","failure"} | null, "pending", "muted",
 /// "participant_id", "clock": {"offset_ns","rtt_ns"} | null}`.
 ///
 /// # Safety
@@ -701,13 +738,19 @@ pub unsafe extern "C" fn podcasto_room_guest_events(h: *mut PodcastoRoomGuest) -
     guarded(|| {
         // SAFETY: forwarded caller contract.
         let g = unsafe { guest_ref(h) }?;
-        let (events, recording) = {
+        let (events, recording, transfer) = {
             let mut out = g.outbox.lock().unwrap_or_else(|e| e.into_inner());
-            (std::mem::take(&mut out.events), out.recording.clone())
+            (
+                std::mem::take(&mut out.events),
+                out.recording.clone(),
+                out.transfer.clone(),
+            )
         };
         Ok(json!({
             "events": events,
             "recording": recording,
+            "transfer": transfer,
+            "pending": g.guest.transfers_pending(),
             "muted": g.guest.is_muted(),
             "participant_id": g.guest.participant_id(),
             "clock": g.guest.clock_offset(),
@@ -776,6 +819,7 @@ mod tests {
         let host = RoomHost::start(HostConfig {
             bind: "127.0.0.1:0".parse().unwrap(),
             title: "t".into(),
+            min_free_bytes: 0,
         })
         .unwrap();
         let invite = host.invite(vec![host.local_addr().to_string()]);

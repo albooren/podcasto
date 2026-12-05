@@ -16,7 +16,7 @@ public typealias LiveAudioMaker = (any RoomAudioTransport) -> any LiveAudioAPI
 /// What the studio tells the room about its own recording.
 @MainActor
 public protocol RoomRecordingLink: AnyObject {
-    func recordingStarted(sessionId: String)
+    func recordingStarted(sessionId: String, dir: URL?)
     func recordingStopped()
     func markerAdded(label: String)
 }
@@ -32,10 +32,18 @@ public struct GuestRow: Identifiable, Equatable, Sendable {
         case offline(since: Date)
     }
 
+    public enum Transfer: Equatable, Sendable {
+        case receiving(bytes: UInt64)
+        case done
+        case refused(String)
+    }
+
     public var id: UInt32
     public var name: String
     public var muted: Bool
     public var badge: Badge
+    /// This take's files arriving from the guest; nil before any arrive.
+    public var transfer: Transfer?
 }
 
 /// The host's room: invite link, guests and their controls. Polled ~20 times a second.
@@ -54,6 +62,10 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     private var audio: (any LiveAudioAPI)?
     private var statuses: [UInt32: GuestRecordingStatus] = [:]
     private var offlineSince: [UInt32: Date] = [:]
+    /// Per guest, per take: a take can still be arriving while the next one records.
+    private var transfers: [UInt32: [String: GuestTransferStatus]] = [:]
+    /// Takes in the order they started, to show the oldest one still arriving.
+    private var sessionOrder: [String] = []
 
     public init(factory: any RoomFactory = FFIRoomFactory(),
                 makeAudio: @escaping LiveAudioMaker = { LiveAudio(transport: $0) }) {
@@ -92,6 +104,13 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         guests = []
         statuses = [:]
         offlineSince = [:]
+        transfers = [:]
+        sessionOrder = []
+    }
+
+    /// Some guest's files for the current take have not all been verified yet.
+    public var hasPendingTransfers: Bool {
+        transfers.values.contains { takes in takes.values.contains { $0.state != "done" } }
     }
 
     public func applyAddress() {
@@ -105,7 +124,10 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     public func remove(_ id: UInt32) { perform { try room?.remove(id) } }
     public func mute(_ id: UInt32) { perform { try room?.mute(id) } }
 
-    public func recordingStarted(sessionId: String) { perform { _ = try room?.startRecording(sessionId: sessionId) } }
+    public func recordingStarted(sessionId: String, dir: URL?) {
+        if !sessionOrder.contains(sessionId) { sessionOrder.append(sessionId) }
+        perform { _ = try room?.startRecording(sessionId: sessionId, dir: dir) }
+    }
     public func recordingStopped() { perform { try room?.stopRecording() } }
     public func markerAdded(label: String) { perform { try room?.marker(label) } }
 
@@ -124,6 +146,10 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
             for event in events {
                 switch event {
                 case .guestStatus(let id, let status): statuses[id] = status
+                case .guestTransfer(let id, let status):
+                    if sessionOrder.contains(status.sessionId) {
+                        transfers[id, default: [:]][status.sessionId] = status
+                    }
                 case .guestDisconnected(let id): offlineSince[id] = now
                 case .guestReconnected(let id), .guestAdmitted(let id): offlineSince[id] = nil
                 case .guestLeft(let id):
@@ -153,6 +179,15 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         } else {
             badge = .connected
         }
-        return GuestRow(id: p.participantId, name: p.name, muted: p.muted, badge: badge)
+        let takes = sessionOrder.compactMap { transfers[p.participantId]?[$0] }
+        let shown = takes.first { $0.state != "done" } ?? takes.last
+        let transfer: GuestRow.Transfer? = shown.map { t in
+            switch t.state {
+            case "done": .done
+            case "refused": .refused(t.message ?? "Aktarım reddedildi.")
+            default: .receiving(bytes: t.receivedBytes)
+            }
+        }
+        return GuestRow(id: p.participantId, name: p.name, muted: p.muted, badge: badge, transfer: transfer)
     }
 }

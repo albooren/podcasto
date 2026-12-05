@@ -119,8 +119,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
             model.stop()
         }
+        if join?.hasPendingTransfer == true || room?.hasPendingTransfers == true {
+            let alert = NSAlert()
+            alert.messageText = "Aktarım sürüyor"
+            alert.informativeText = "Konuk kayıtları henüz tamamen gönderilmedi. Çıkarsanız aktarım yarım kalır; dosyalar konuğun Mac'inde durur."
+            alert.addButton(withTitle: "Vazgeç")
+            alert.addButton(withTitle: "Yine de çık")
+            alert.alertStyle = .warning
+            guard alert.runModal() == .alertSecondButtonReturn else { return .terminateCancel }
+        }
         // Leaving finalizes a guest's local recording; closing the room tells guests.
-        join?.leave()
+        join?.leave(force: true)
         room?.close()
         return .terminateNow
     }
