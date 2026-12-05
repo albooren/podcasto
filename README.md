@@ -26,6 +26,7 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 - [Kurulum](#kurulum)
 - [Stüdyo uygulaması](#stüdyo-uygulaması)
 - [Uzak katılım](#uzak-katılım)
+- [Birleştirme](#birleştirme)
 - [Hızlı başlangıç (CLI)](#hızlı-başlangıç-cli)
 - [Komutlar](#komutlar)
 - [Oturum klasörü](#oturum-klasörü)
@@ -159,7 +160,7 @@ Uzaktaki konuklar oturuma **yalnızca Podcasto uygulamasıyla** katılır (taray
 }
 ```
 
-Birleştirme aşaması (yol haritası) konuk kayıtlarını bu değerlerle host'un zaman çizgisine yerleştirecek.
+[Birleştirme](#birleştirme) konuk kayıtlarını bu değerlerle host'un zaman çizgisine yerleştirir.
 
 - **Canlı ses aygıtı:** Görüşme sistemin varsayılan giriş ve çıkışını kullanır. Stüdyoda seçilen aygıt yalnızca yerel kayda uygulanır.
 
@@ -183,6 +184,40 @@ Konuğun kaydı, kayıt sürerken parça parça host'a gönderilir; host kaydı 
 - **Host'un diski:** Boş alan 2 GiB'in altına inerse aktarım bekler ("Host'un diskinde yer kalmadı"), host'un kendi kaydı etkilenmez. Yer açılınca kendiliğinden devam eder.
 - **Güvenlik:** Yalnızca kabul edilmiş konuklar, yalnızca host'un başlattığı kayıtlar için ve yalnızca `track-NN-ad.wav` ve `session.json` adlı dosyalar gönderebilir. Konuk klasörünün yerini host belirler. Konuk başına bir kayıtta en çok 64 dosya, dosya başına en çok 4 GiB.
 - **Erken ayrılma:** Gönderim bitmeden **Ayrıl**, **Odayı kapat** ya da uygulamadan çıkış onay ister. Yarım kalan kayıt konuğun Mac'inde durur; konuk klasörünü (Finder'da göster) host'a başka bir yolla gönderebilir.
+
+## Birleştirme
+
+Her Mac kendi ses kartının saatiyle kaydeder: dosyalar aynı anda başlamaz ve aynı hızda ilerlemez. İki ses kartı arasında birkaç on ppm fark olabilir; bu, bir saatte 100 ms'yi aşar. Kayıt bitince stüdyodaki **Birleştir** düğmesi (ya da `podcasto merge`) her izi host'un zaman çizgisine yerleştirir ve bir teslim paketi yazar. Asıl kayıtlar değişmez.
+
+```
+2026-12-05 19.30 Bölüm 9/
+  teslim/
+    01 Sen.wav               host'un izi, olduğu gibi
+    02 Deniz.wav             konuğun izi, hizalanmış ve drift'i düzeltilmiş
+    karisim.wav              tüm izlerin toplamı, -16 LUFS / -1 dBTP hedefiyle
+    isaretler.txt            host'un işaretleri (Audacity etiket biçimi)
+    birlestirme.json         her iz için kayma, drift, güven, boşluklar
+```
+
+**Nasıl hizalanıyor:**
+- **Zaman işaretleri:** Kayıt sırasında motor saniyede bir "bu kare şu anda yakalandı" bilgisini `session.json`'a yazar (`timing`). Uzun kayıtlarda liste seyreltilir, en çok 600 nokta kalır.
+- **Saat farkı:** Konuk, host'la ölçtüğü saat farkını her değiştiğinde yazar (`remote.clock_log`, en çok 300 örnek).
+- **Hesap:** Bu üç doğru (host'un ses kartı, konuğun ses kartı, iki Mac'in saat farkı) birleşince her konuk izi için bir başlangıç kayması ve bir hız oranı çıkar. İz 32 dokunuşlu pencereli sinc ile host'un zaman çizgisine yeniden örneklenir. Host'un kendi izleri örneği örneğine kopyalanır.
+- **Eşit uzunluk:** Bütün izler host'un ilk karesinde başlar ve host'un kaydı kadar sürer. Konuk erken başladıysa baştan kırpılır, geç başladıysa önüne sessizlik eklenir.
+
+**Güven:** Stüdyoda her konuk için bir satır görünür: "Deniz +41 ms · drift 0,8 ppm · yüksek güven".
+
+| Güven | Ne zaman | Ne yapmalı |
+|---|---|---|
+| yüksek | En az 3 saat örneği ve belirsizlik ≤ 10 ms | Hiçbir şey |
+| orta | Saat verisi var ama az ya da bağlantı yavaştı; satırda ±ms yazar | Montajda kulakla kontrol |
+| düşük | Konuk kayıt boyunca hiç bağlanamadı; iki Mac'in duvar saatine göre yerleştirildi | Montajda elle kaydırın |
+
+Belirsizlik, en iyi gidiş-dönüş süresinin yarısı ile zaman işaretlerinin doğrudan en büyük sapmasının toplamıdır. CoreAudio'nun bildirmediği cihaz gecikmesi (ör. Bluetooth mikrofon) bu sayıya girmez.
+
+**Karışım:** `karisim.wav` tüm izlerin toplamıdır. Kazanç, hedef ses yüksekliğine (varsayılan -16 LUFS) ve tepe sınırına (-1 dBTP) göre ayarlanır, ikisinden düşük olan seçilir. Sınırlayıcı (limiter) yoktur; tepe sınırı kazancı belirlediyse rapor bunu söyler. Hedefler Ayarlar'dan değişir.
+
+**Eksikler:** Dosyaları henüz gelmeyen ya da kaydı düzgün kapanmamış konuklar pakete girmez ve satır olarak listelenir. Birleştir yine çalışır; dosyalar gelince yeniden birleştirmek eski paketin yerine yenisini yazar.
 
 ## Hızlı başlangıç (CLI)
 
@@ -239,6 +274,17 @@ Kayıt cihazın tüm giriş kanallarını alır ve her zaman 48 kHz'de yapılır
 | 1 | Kayıt başlamadı. Örnekler: cihaz bulunamadı, klasör boş değil, mikrofon izni yok. |
 | 2 | Kayıt başarısız bitti (`state failed`, nedeni `Stop reason:` satırında) ya da komut satırı hatalı. |
 | 130 | İkinci `Ctrl-C` ile zorla çıkıldı. |
+
+### `podcasto merge <KLASÖR>`
+
+Host'un oturum klasöründeki kaydı ve `konuklar/` altındaki konuk dosyalarını hizalar, `teslim/` klasörünü yazar (bkz. [Birleştirme](#birleştirme)).
+
+```
+podcasto merge "~/Music/Podcasto/2026-12-05 19.30 Bölüm 9" --lufs -16 --true-peak -1
+01 Sen.wav: Sen  offset +0.0 ms, drift +0.0 ppm, Yuksek (±0.0 ms)
+02 Deniz.wav: Deniz  offset +41.2 ms, drift +0.8 ppm, Yuksek (±1.4 ms)
+karisim.wav: -16.0 LUFS, -3.2 dBTP (gain +4.1 dB)
+```
 
 ### `podcasto repair <KLASÖR>`
 
@@ -386,6 +432,12 @@ crates/room/                  uzak katılım: QUIC oda (host) ve bağlantı (kon
   src/transfer.rs             aktarım: dosya adı kuralları, Inbox (host), Outbox (konuk)
   src/host_upload.rs          host: kayıt klasörleri, konuk başına gelen kutusu
   src/guest_upload.rs         konuk: gönderim döngüsü, hız sınırı
+crates/merge/                 birleştirme: hizalama, drift düzeltme, teslim paketi
+  src/fit.rs                  en küçük kareler doğrusu
+  src/align.rs                konuk izinin host zaman çizgisindeki yeri ve güveni
+  src/resample.rs             pencereli sinc ile yeniden örnekleme
+  src/loudness.rs             EBU R128 ses yüksekliği ve gerçek tepe (ebur128)
+  src/package.rs              teslim/ klasörü, rapor
 crates/podcasto-ffi/          uygulama için C arayüzü (JSON), include/podcasto.h
   src/room.rs                 oda tutamaçları, konuğun komutla başlayan yerel kaydı
 apps/podcasto-mac/            Podcasto.app (SwiftPM, macOS 14+)
@@ -462,7 +514,9 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 - **Uygulama dili:** Arayüz Türkçe, ama kayıt motorunun hata mesajları İngilizce.
 - **Uygulama arayüz testleri:** Görünüm katmanı otomatik test edilmiyor; mantık `StudioModel` testleriyle kapsanıyor.
 - **Şifreleme:** Kayıtlar diskte şifrelenmiyor.
-- **Zaman damgası hassasiyeti:** `first_callback_host_ns`, ilk callback'in çalıştığı andır, donanımın yakalama zaman damgası değildir. Cihazlar arası örnek düzeyinde hizalama için yeterli olup olmadığı ölçülmedi.
+- **Zaman damgası hassasiyeti:** `first_callback_host_ns`, ilk callback'in çalıştığı andır. Birleştirme bunun yerine cpal'in yakalama zamanından türetilen `timing` işaretlerini kullanır; CoreAudio'nun bildirmediği cihaz gecikmesi bu işaretlere de girmez. Gerçek iki Mac arasındaki hizalama hatası ölçülmedi; testler sentetik verilerle yapıldı.
+- **İnce hizalama yok:** Birleştirme yalnızca saat verisine dayanır. Konuğun sesiyle host'taki canlı kopyası arasında çapraz korelasyon yapılmaz, çünkü host canlı kopyayı kaydetmiyor. Saat verisi olmayan konuk "düşük güven" ile işaretlenir.
+- **Canlı kopya yedeği yok:** Dosyaları hiç gelmeyen bir konuğun yerine canlı görüşme sesi kullanılamaz.
 - **Örnekleme hızı:** 48 kHz'de açılan cihazın sistem genelindeki ayarının değişip değişmediği doğrulanmadı.
 - **İzin reddi yolu:** Mikrofon izni *reddedilmiş* durumdaki engelleme yalnızca birim testleriyle doğrulandı, gerçek sistemde denenmedi.
 - **Dosya kilidi:** Kilit yalnızca `repair`'e karşı korur. Başka programlar kayıt sürerken dosyalara yazabilir.
@@ -481,7 +535,7 @@ Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/u
    - Herkesi sustur; kayıttan veya kurgudan çıkar.
    - Kamera kapat; talkback, solo, işaret koyma.
 4. **Arka planda aktarım:** Hazır, bkz. [Aktarım](#aktarım).
-5. **Birleştirme:** Saat senkronu, çapraz korelasyon ve sürüklenme (drift) düzeltmesiyle tüm kayıtlar aynı zaman çizgisine hizalanır, ardından teslim paketi oluşturulur.
+5. **Birleştirme:** Saat senkronu ve drift düzeltmesiyle hizalama ve teslim paketi hazır, bkz. [Birleştirme](#birleştirme). Canlı kopya ile çapraz korelasyon ve "canlı kopyayla tamamla" sonraki sürümde.
 6. **Aynı oda kurulumları:** Tek bir ses kartı, birden fazla kamera (yakın planlar ve genel plan), otomatik kamera geçişi.
 7. **Masaüstü arayüzü:** Host stüdyosu, konuk paneli ve konuğun bekleme odası hazır (Podcasto.app).
 
