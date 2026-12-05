@@ -27,6 +27,22 @@ pub fn deinterleave_into(data: &[f32], channels: usize, out: &mut [Vec<i32>]) {
     }
 }
 
+/// Like [`deinterleave_into`] for frames `stride` samples wide, keeping only the samples
+/// at `picks` (0-based positions in a frame), one output buffer per pick.
+pub fn deinterleave_picked(data: &[f32], stride: usize, picks: &[usize], out: &mut [Vec<i32>]) {
+    for buf in out.iter_mut() {
+        buf.clear();
+    }
+    if stride == 0 {
+        return;
+    }
+    for frame in data.chunks_exact(stride) {
+        for (buf, &pick) in out.iter_mut().zip(picks) {
+            buf.push(f32_to_i24(frame[pick]));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

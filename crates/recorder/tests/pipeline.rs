@@ -110,6 +110,74 @@ fn labels_must_match_channels() {
     assert!(!out.exists());
 }
 
+fn crossings(samples: &[i32]) -> usize {
+    samples
+        .windows(2)
+        .filter(|w| (w[0] < 0) != (w[1] < 0))
+        .count()
+}
+
+#[test]
+fn records_only_the_chosen_channels() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("s");
+    let cfg = RecordConfig {
+        channels: vec![3, 1],
+        ..config(out.clone(), &["Sen", "loop L", "Deniz", "loop R"])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(4)), cfg).unwrap();
+    assert_eq!(rec.channels(), 4, "meters still cover every input channel");
+    thread::sleep(Duration::from_millis(500));
+    let summary = rec.stop().unwrap();
+
+    let mut names: Vec<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".wav"))
+        .collect();
+    names.sort();
+    assert_eq!(names, ["track-01-sen.wav", "track-03-deniz.wav"]);
+    let first = read_track(&out, "track-01-sen.wav");
+    let third = read_track(&out, "track-03-deniz.wav");
+    assert_eq!(first.len() as u64, summary.frames_written);
+    assert_eq!(third.len(), first.len());
+    // Channel 1 is a 220 Hz tone, channel 3 a 660 Hz one: each file holds its own channel.
+    let ratio = crossings(&third) as f64 / crossings(&first) as f64;
+    assert!((ratio - 3.0).abs() < 0.2, "ratio {ratio}");
+
+    let m = SessionManifest::read(&out).unwrap();
+    let tracks: Vec<(u16, &str)> = m
+        .tracks
+        .iter()
+        .map(|t| (t.index, t.label.as_str()))
+        .collect();
+    assert_eq!(tracks, [(1, "Sen"), (3, "Deniz")]);
+}
+
+#[test]
+fn chosen_channel_must_exist() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("s");
+    let cfg = RecordConfig {
+        channels: vec![1, 5],
+        ..config(out.clone(), &[])
+    };
+    let err = Recorder::start(Box::new(SyntheticSource::new(4)), cfg)
+        .err()
+        .unwrap();
+    assert!(
+        matches!(
+            err,
+            RecorderError::NoSuchChannel {
+                channel: 5,
+                channels: 4
+            }
+        ),
+        "{err}"
+    );
+    assert!(!out.exists());
+}
+
 /// Fixture: delivers 0.3 s of audio, then reports a device failure like an unplugged USB mic.
 struct FailingSource {
     stop: Arc<AtomicBool>,
