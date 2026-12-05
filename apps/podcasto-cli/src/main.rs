@@ -7,12 +7,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use recorder::RecorderError;
 use recorder::cpal_source::{CpalSource, list_input_devices};
 use recorder::engine::{RecordConfig, Recorder, SessionSummary};
 use recorder::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
-use recorder::repair::repair_wav;
+use recorder::repair::{RepairReport, repair_wav, trim_wav};
 use recorder::source::{AudioSource, SyntheticSource};
 use recorder::tracks::SAMPLE_RATE;
 
@@ -42,7 +43,7 @@ enum Command {
         #[arg(long, conflicts_with = "synthetic")]
         device: Option<String>,
         /// Record the built-in test tone with this many channels instead of a device
-        #[arg(long, value_name = "CHANNELS")]
+        #[arg(long, value_name = "CHANNELS", value_parser = clap::value_parser!(u16).range(1..))]
         synthetic: Option<u16>,
         /// Comma-separated track labels, one per channel
         #[arg(long, value_delimiter = ',')]
@@ -95,13 +96,17 @@ fn run(cli: Cli) -> Result<ExitCode> {
 
 fn devices() -> Result<ExitCode> {
     for d in list_input_devices()? {
+        let mark = if d.is_default { '*' } else { ' ' };
+        if let Some(reason) = &d.unavailable {
+            println!("{mark} {}  unavailable: {reason}", d.name);
+            continue;
+        }
         let rates = d
             .sample_rates
             .iter()
             .map(u32::to_string)
             .collect::<Vec<_>>()
             .join(", ");
-        let mark = if d.is_default { '*' } else { ' ' };
         println!("{mark} {}  {} ch  {rates} Hz", d.name, d.max_channels);
     }
     Ok(ExitCode::SUCCESS)
@@ -181,8 +186,17 @@ fn record(args: RecordArgs) -> Result<ExitCode> {
     let interrupted = Arc::new(AtomicBool::new(false));
     {
         let flag = Arc::clone(&interrupted);
-        ctrlc::set_handler(move || flag.store(true, Ordering::Release))
-            .context("installing Ctrl-C handler")?;
+        let dir = out.clone();
+        ctrlc::set_handler(move || {
+            if note_interrupt(&flag) {
+                eprintln!(
+                    "\nInterrupted again: exiting without finalizing. Run `podcasto repair \"{}\"` to recover the tracks.",
+                    dir.display()
+                );
+                std::process::exit(130);
+            }
+        })
+        .context("installing Ctrl-C handler")?;
     }
     let recorder = Recorder::start(source, cfg)?;
     println!(
@@ -202,6 +216,11 @@ fn record(args: RecordArgs) -> Result<ExitCode> {
         SessionState::Failed => ExitCode::from(2),
         _ => ExitCode::SUCCESS,
     })
+}
+
+/// Records an interrupt; true when one was already pending (the user asked twice).
+fn note_interrupt(flag: &AtomicBool) -> bool {
+    flag.swap(true, Ordering::AcqRel)
 }
 
 fn print_summary(s: &SessionSummary) {
@@ -236,6 +255,63 @@ fn track_files(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Repairs every track it can, reporting each unreadable one instead of stopping.
+fn repair_tracks(files: &[PathBuf]) -> Result<(Vec<RepairReport>, usize)> {
+    let mut reports = Vec::new();
+    let mut failures = 0;
+    for file in files {
+        let name = file_label(file);
+        match repair_wav(file) {
+            Ok(report) if report.changed => {
+                println!(
+                    "{name}: {} → {} frames",
+                    report.header_frames, report.recovered_frames
+                );
+                reports.push(report);
+            }
+            Ok(report) => {
+                println!("{name}: ok");
+                reports.push(report);
+            }
+            Err(e @ RecorderError::SessionInProgress(_)) => bail!(e),
+            Err(e) => {
+                eprintln!("{name}: error: {e}");
+                failures += 1;
+            }
+        }
+    }
+    Ok((reports, failures))
+}
+
+/// Trims tracks that got ahead so all end on the same frame; returns that frame count
+/// and whether anything was trimmed.
+fn align_tracks(reports: &[RepairReport]) -> Result<(u64, bool)> {
+    let shortest = reports
+        .iter()
+        .map(|r| r.recovered_frames)
+        .min()
+        .unwrap_or(0);
+    let mut trimmed = false;
+    for report in reports {
+        if trim_wav(&report.file, shortest)? {
+            println!(
+                "{}: trimmed {} → {shortest} frames to align tracks",
+                file_label(&report.file),
+                report.recovered_frames
+            );
+            trimmed = true;
+        }
+    }
+    Ok((shortest, trimmed))
+}
+
 fn repair(dir: &Path) -> Result<ExitCode> {
     let files = track_files(dir)?;
     anyhow::ensure!(
@@ -243,29 +319,14 @@ fn repair(dir: &Path) -> Result<ExitCode> {
         "no track-*.wav files in {}",
         dir.display()
     );
-    let mut min_frames = u64::MAX;
-    let mut any_changed = false;
-    for file in &files {
-        let report = repair_wav(file)?;
-        let name = file.file_name().map_or_else(
-            || file.display().to_string(),
-            |n| n.to_string_lossy().into_owned(),
-        );
-        if report.changed {
-            println!(
-                "{name}: {} → {} frames",
-                report.header_frames, report.recovered_frames
-            );
-        } else {
-            println!("{name}: ok");
-        }
-        min_frames = min_frames.min(report.recovered_frames);
-        any_changed |= report.changed;
-    }
+    let (reports, failures) = repair_tracks(&files)?;
+    anyhow::ensure!(!reports.is_empty(), "no track could be repaired");
+    let (frames, trimmed) = align_tracks(&reports)?;
+    let any_changed = trimmed || reports.iter().any(|r| r.changed);
     if dir.join(MANIFEST_FILE).exists() {
         let mut manifest = SessionManifest::read(dir)?;
         if manifest.state == SessionState::Recording {
-            manifest.frames_written = min_frames;
+            manifest.frames_written = frames;
             if any_changed {
                 // Stale headers: the recorder was killed before it could finalize.
                 manifest.state = SessionState::Failed;
@@ -280,5 +341,22 @@ fn repair(dir: &Path) -> Result<ExitCode> {
             manifest.write_atomic(dir)?;
         }
     }
-    Ok(ExitCode::SUCCESS)
+    Ok(if failures > 0 {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn second_interrupt_forces_exit() {
+        let flag = AtomicBool::new(false);
+        assert!(!note_interrupt(&flag), "first Ctrl-C must stop cleanly");
+        assert!(flag.load(Ordering::Acquire));
+        assert!(note_interrupt(&flag), "second Ctrl-C must force exit");
+    }
 }

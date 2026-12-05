@@ -30,6 +30,11 @@ pub enum RecorderError {
         "microphone access is denied for this app; allow it in System Settings → Privacy & Security → Microphone (for the CLI: your terminal app)"
     )]
     MicAccessDenied,
+    #[error(
+        "{} is still being recorded; stop the recording before repairing",
+        .0.display()
+    )]
+    SessionInProgress(PathBuf),
     #[error("audio device error: {0}")]
     Audio(String),
     #[error("session manifest error: {0}")]

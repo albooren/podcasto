@@ -380,3 +380,76 @@ fn final_manifest_failure_still_returns_summary() {
     assert!(summary.manifest_error.is_some());
     assert!(read_track(&out, "track-01-ch1.wav").len() > 4800);
 }
+
+// ---- deferred minors ----
+
+/// Fixture: a device that refuses to start its stream.
+struct RefusingSource;
+
+impl AudioSource for RefusingSource {
+    fn device_name(&self) -> String {
+        "Refusing fixture".to_string()
+    }
+    fn channels(&self) -> u16 {
+        2
+    }
+    fn start(&mut self, _sink: CaptureSink) -> Result<(), RecorderError> {
+        Err(RecorderError::Audio("stream could not start".to_string()))
+    }
+    fn stop(&mut self) {}
+}
+
+#[test]
+fn failed_start_removes_created_session_dir() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("never started");
+    assert!(Recorder::start(Box::new(RefusingSource), config(out.clone(), &[])).is_err());
+    assert!(!out.exists(), "session dir left behind");
+}
+
+#[test]
+fn failed_start_empties_existing_dir_for_retry() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("retry");
+    std::fs::create_dir(&out).unwrap();
+    assert!(Recorder::start(Box::new(RefusingSource), config(out.clone(), &[])).is_err());
+    assert!(out.exists());
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), config(out, &[])).unwrap();
+    rec.stop().unwrap();
+}
+
+#[test]
+fn slow_writer_keeps_timeline_intact() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("slow writer");
+    // The writer wakes every 5 ms; 480 frames arrive every 1 ms into a 240-frame ring,
+    // so it cannot keep up. A final small block after a pause publishes the last gap.
+    let mut script: Vec<(Vec<f32>, Duration)> = (0..60)
+        .map(|_| (vec![0.1; 480], Duration::from_millis(1)))
+        .collect();
+    script.last_mut().unwrap().1 = Duration::from_millis(60);
+    script.push((vec![0.1; 100], Duration::from_millis(10)));
+    let cfg = RecordConfig {
+        ring_seconds: 0.005,
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(ScriptedSource::new(1, script)), cfg).unwrap();
+    thread::sleep(Duration::from_millis(400));
+    let summary = rec.stop().unwrap();
+
+    assert!(
+        summary.dropped_frames > 0,
+        "writer kept up; test is not exercising overrun"
+    );
+    let samples = read_track(&out, "track-01-ch1.wav");
+    assert_eq!(samples.len() as u64, 60 * 480 + 100);
+    let zeros = samples.iter().filter(|&&s| s == 0).count() as u64;
+    assert_eq!(zeros, summary.dropped_frames);
+    assert!(samples.iter().all(|&s| s == 0 || s == 838_861));
+    let m = SessionManifest::read(&out).unwrap();
+    assert_eq!(
+        m.gaps.iter().map(|g| g.frames).sum::<u64>(),
+        summary.dropped_frames
+    );
+}

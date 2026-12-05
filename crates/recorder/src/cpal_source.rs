@@ -22,6 +22,35 @@ pub struct InputDeviceInfo {
     pub is_default: bool,
     pub max_channels: u16,
     pub sample_rates: Vec<u32>,
+    /// Why the device's configurations could not be read, if they could not.
+    pub unavailable: Option<String>,
+}
+
+/// A `devices` row. A device whose name cannot be read is skipped; one whose
+/// configurations cannot be read is listed as unavailable instead of failing the list.
+pub fn device_entry(
+    name: Result<String, RecorderError>,
+    ranges: Result<Vec<RateRange>, RecorderError>,
+    default_name: Option<&str>,
+) -> Option<InputDeviceInfo> {
+    let name = name.ok()?;
+    let is_default = default_name == Some(name.as_str());
+    Some(match ranges {
+        Ok(ranges) => InputDeviceInfo {
+            is_default,
+            max_channels: ranges.iter().map(|r| r.0).max().unwrap_or(0),
+            sample_rates: common_rates(&ranges),
+            unavailable: None,
+            name,
+        },
+        Err(e) => InputDeviceInfo {
+            is_default,
+            max_channels: 0,
+            sample_rates: Vec::new(),
+            unavailable: Some(e.to_string()),
+            name,
+        },
+    })
 }
 
 /// Common rates that fall inside at least one supported range, ascending.
@@ -95,18 +124,17 @@ pub fn list_input_devices() -> Result<Vec<InputDeviceInfo>, RecorderError> {
     let default_name = host
         .default_input_device()
         .and_then(|d| device_name(&d).ok());
-    let mut out = Vec::new();
-    for device in host.input_devices().map_err(audio_err)? {
-        let name = device_name(&device)?;
-        let ranges = input_ranges(&device)?;
-        out.push(InputDeviceInfo {
-            is_default: default_name.as_deref() == Some(name.as_str()),
-            max_channels: ranges.iter().map(|r| r.0).max().unwrap_or(0),
-            sample_rates: common_rates(&ranges),
-            name,
-        });
-    }
-    Ok(out)
+    Ok(host
+        .input_devices()
+        .map_err(audio_err)?
+        .filter_map(|device| {
+            device_entry(
+                device_name(&device),
+                input_ranges(&device),
+                default_name.as_deref(),
+            )
+        })
+        .collect())
 }
 
 /// A CoreAudio input device opened at 48 kHz with all of its channels.
@@ -127,11 +155,13 @@ impl CpalSource {
                 .default_input_device()
                 .ok_or(RecorderError::NoDefaultDevice)?,
             Some(query) => {
-                let devices: Vec<Device> = host.input_devices().map_err(audio_err)?.collect();
-                let names = devices
-                    .iter()
-                    .map(device_name)
-                    .collect::<Result<Vec<_>, _>>()?;
+                // Devices whose name cannot be read cannot be chosen by name; skip them.
+                let devices: Vec<(Device, String)> = host
+                    .input_devices()
+                    .map_err(audio_err)?
+                    .filter_map(|d| device_name(&d).ok().map(|n| (d, n)))
+                    .collect();
+                let names: Vec<String> = devices.iter().map(|(_, n)| n.clone()).collect();
                 let refs: Vec<&str> = names.iter().map(String::as_str).collect();
                 let index =
                     match_device(&refs, query).ok_or_else(|| RecorderError::DeviceNotFound {
@@ -141,6 +171,7 @@ impl CpalSource {
                 devices
                     .into_iter()
                     .nth(index)
+                    .map(|(device, _)| device)
                     .ok_or_else(|| audio_err("device list changed while opening"))?
             }
         };
@@ -256,5 +287,43 @@ mod tests {
         assert_eq!(match_device(&names, "scarlett"), Some(2));
         assert_eq!(match_device(&names, "SCARLETT 8i6"), Some(1));
         assert_eq!(match_device(&names, "zoom"), None);
+    }
+
+    #[test]
+    fn unreadable_device_name_is_skipped() {
+        let entry = device_entry(
+            Err(RecorderError::Audio("gone".into())),
+            Ok(vec![(1, 48_000, 48_000)]),
+            None,
+        );
+        assert!(entry.is_none());
+    }
+
+    #[test]
+    fn unreadable_configs_are_listed_as_unavailable() {
+        let entry = device_entry(
+            Ok("Broken USB".into()),
+            Err(RecorderError::Audio("no configs".into())),
+            Some("Broken USB"),
+        )
+        .unwrap();
+        assert!(entry.is_default);
+        assert_eq!(entry.max_channels, 0);
+        assert!(entry.sample_rates.is_empty());
+        assert!(entry.unavailable.unwrap().contains("no configs"));
+    }
+
+    #[test]
+    fn readable_device_entry() {
+        let entry = device_entry(
+            Ok("Mic".into()),
+            Ok(vec![(2, 44_100, 48_000)]),
+            Some("Other"),
+        )
+        .unwrap();
+        assert!(!entry.is_default);
+        assert_eq!(entry.max_channels, 2);
+        assert_eq!(entry.sample_rates, vec![44_100, 48_000]);
+        assert!(entry.unavailable.is_none());
     }
 }

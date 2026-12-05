@@ -2,12 +2,13 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::BufWriter;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::RecorderError;
 use crate::convert::deinterleave_into;
+use crate::repair::{lock_exclusive, trim_wav};
 
 /// Session sample rate; every track is written at this rate.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -25,19 +26,37 @@ pub struct TrackSpec {
     pub file_name: String,
 }
 
-/// `track-01-<slug>.wav`: lowercase ASCII letters and digits kept, anything else
-/// becomes `-`, runs collapsed; a label without letters or digits becomes `ch`.
+/// Lowercase ASCII for a letter or digit, Turkish letters transliterated; `None` otherwise.
+fn slug_char(c: char) -> Option<char> {
+    Some(match c {
+        'ç' | 'Ç' => 'c',
+        'ğ' | 'Ğ' => 'g',
+        'ı' | 'İ' | 'î' | 'Î' => 'i',
+        'ö' | 'Ö' => 'o',
+        'ş' | 'Ş' => 's',
+        'ü' | 'Ü' | 'û' | 'Û' => 'u',
+        'â' | 'Â' => 'a',
+        c if c.is_ascii_alphanumeric() => c.to_ascii_lowercase(),
+        _ => return None,
+    })
+}
+
+/// `track-01-<slug>.wav`: ASCII letters and digits kept lowercase, Turkish letters
+/// transliterated (ç→c, ğ→g, ı/İ→i, ö→o, ş→s, ü→u), anything else becomes one `-`
+/// between words; a label without letters or digits becomes `ch`.
 pub fn track_file_name(index: u16, label: &str) -> String {
     let mut slug = String::new();
-    for c in label.trim().chars() {
-        let c = c.to_ascii_lowercase();
-        if c.is_ascii_alphanumeric() {
-            slug.push(c);
-        } else if !slug.ends_with('-') {
-            slug.push('-');
+    for c in label.chars() {
+        match slug_char(c) {
+            Some(c) => slug.push(c),
+            None if !slug.is_empty() && !slug.ends_with('-') => slug.push('-'),
+            None => {}
         }
     }
-    if !slug.chars().any(|c| c.is_ascii_alphanumeric()) {
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
         slug = "ch".to_string();
     }
     format!("track-{index:02}-{slug}.wav")
@@ -48,12 +67,14 @@ type Writer = hound::WavWriter<BufWriter<File>>;
 /// The open WAV writers of one recording, one per channel.
 pub struct TrackSet {
     writers: Vec<Writer>,
+    paths: Vec<PathBuf>,
     scratch: Vec<Vec<i32>>,
     frames_written: u64,
 }
 
 impl TrackSet {
-    /// Creates every track file; fails without touching anything if one already exists.
+    /// Creates every track file and locks it against `repair` while recording; fails
+    /// without touching anything if one already exists.
     pub fn create(dir: &Path, specs: &[TrackSpec]) -> Result<TrackSet, RecorderError> {
         let spec = hound::WavSpec {
             channels: 1,
@@ -62,17 +83,22 @@ impl TrackSet {
             sample_format: hound::SampleFormat::Int,
         };
         let mut writers = Vec::with_capacity(specs.len());
+        let mut paths = Vec::with_capacity(specs.len());
         for track in specs {
+            let path = dir.join(&track.file_name);
             let file = OpenOptions::new()
                 .write(true)
                 .read(true)
                 .create_new(true)
-                .open(dir.join(&track.file_name))?;
+                .open(&path)?;
+            lock_exclusive(&file, &path)?;
             writers.push(hound::WavWriter::new(BufWriter::new(file), spec)?);
+            paths.push(path);
         }
         Ok(TrackSet {
             scratch: vec![Vec::new(); writers.len()],
             writers,
+            paths,
             frames_written: 0,
         })
     }
@@ -112,15 +138,29 @@ impl TrackSet {
         Ok(())
     }
 
-    /// Finalizes every file. All writers are finalized even if one fails.
+    /// Finalizes every file, then trims any track that got ahead of the others (an I/O
+    /// error part-way through a batch) so all tracks end on the same frame. All writers
+    /// are finalized even if one fails; the first error is returned.
     pub fn finalize(self) -> Result<(), RecorderError> {
-        let mut first_err = None;
-        for writer in self.writers {
-            if let Err(e) = writer.finalize() {
+        let shortest = self.writers.iter().map(Writer::len).min().unwrap_or(0);
+        let mut first_err: Option<RecorderError> = None;
+        let mut ahead = Vec::new();
+        for (writer, path) in self.writers.into_iter().zip(self.paths) {
+            let len = writer.len();
+            match writer.finalize() {
+                Ok(()) if len > shortest => ahead.push(path),
+                Ok(()) => {}
+                Err(e) => {
+                    first_err.get_or_insert(e.into());
+                }
+            }
+        }
+        for path in ahead {
+            if let Err(e) = trim_wav(&path, u64::from(shortest)) {
                 first_err.get_or_insert(e);
             }
         }
-        first_err.map_or(Ok(()), |e| Err(e.into()))
+        first_err.map_or(Ok(()), Err)
     }
 
     /// Frames written per track so far.
@@ -165,8 +205,46 @@ pub(crate) mod tests {
     #[test]
     fn file_names() {
         assert_eq!(track_file_name(1, "Sen"), "track-01-sen.wav");
-        assert_eq!(track_file_name(12, "Deniz Ö."), "track-12-deniz-.wav");
+        assert_eq!(track_file_name(12, "Deniz Ö."), "track-12-deniz-o.wav");
         assert_eq!(track_file_name(3, "  "), "track-03-ch.wav");
+    }
+
+    #[test]
+    fn turkish_labels_are_transliterated() {
+        assert_eq!(track_file_name(1, "Çağrı"), "track-01-cagri.wav");
+        assert_eq!(track_file_name(2, "  Şule!  "), "track-02-sule.wav");
+        assert_eq!(track_file_name(3, "İLKER Işık"), "track-03-ilker-isik.wav");
+        assert_eq!(
+            track_file_name(4, "Gönül & Ümit"),
+            "track-04-gonul-umit.wav"
+        );
+        assert_eq!(track_file_name(5, "-?-"), "track-05-ch.wav");
+    }
+
+    #[test]
+    fn finalize_trims_tracks_to_equal_length() {
+        let dir = temp_dir();
+        let specs = specs(&["a", "b"]);
+        let mut set = TrackSet::create(dir.path(), &specs).unwrap();
+        set.write_interleaved(&vec![0.5; 480 * 2]).unwrap();
+        // An I/O error part-way through a batch leaves the first track ahead.
+        for _ in 0..100 {
+            set.writers[0].write_sample(7i32).unwrap();
+        }
+        set.finalize().unwrap();
+        assert_eq!(read_all(&dir.path().join(&specs[0].file_name)).1.len(), 480);
+        assert_eq!(read_all(&dir.path().join(&specs[1].file_name)).1.len(), 480);
+    }
+
+    #[test]
+    fn open_tracks_are_locked() {
+        let dir = temp_dir();
+        let specs = specs(&["a"]);
+        let set = TrackSet::create(dir.path(), &specs).unwrap();
+        let other = File::open(dir.path().join(&specs[0].file_name)).unwrap();
+        assert!(other.try_lock().is_err());
+        set.finalize().unwrap();
+        assert!(other.try_lock().is_ok());
     }
 
     #[test]

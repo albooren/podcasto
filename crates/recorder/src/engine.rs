@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::RecorderError;
-use crate::manifest::{SessionManifest, SessionState};
+use crate::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
 use crate::sink::{CaptureReceiver, SinkStats, capture_channel};
 use crate::source::AudioSource;
 use crate::tracks::{BIT_DEPTH, MAX_WAV_FRAMES, SAMPLE_RATE, TrackSet, TrackSpec, track_file_name};
@@ -102,6 +102,36 @@ fn track_specs(labels: &[String], channels: u16) -> Result<Vec<TrackSpec>, Recor
         .collect())
 }
 
+/// Why [`Recorder::start`] failed, and whether the files it created hold no audio.
+struct StartFailure {
+    error: RecorderError,
+    discard_files: bool,
+}
+
+impl From<RecorderError> for StartFailure {
+    fn from(error: RecorderError) -> Self {
+        StartFailure {
+            error,
+            discard_files: true,
+        }
+    }
+}
+
+/// Removes what a failed start created, so the same output directory can be retried.
+/// Best effort: the start error is what the caller needs, a leftover file is harmless.
+fn remove_session_files(dir: &Path, track_files: &[String], created_dir: bool) {
+    for name in track_files
+        .iter()
+        .map(String::as_str)
+        .chain([MANIFEST_FILE, "session.json.tmp"])
+    {
+        let _ = std::fs::remove_file(dir.join(name));
+    }
+    if created_dir {
+        let _ = std::fs::remove_dir(dir); // only succeeds if nothing else is in it
+    }
+}
+
 fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -110,13 +140,30 @@ fn unix_ms() -> u64 {
 
 impl Recorder {
     /// Validates the config, creates the session directory and files, and starts capturing.
+    /// If capture cannot start, the files it created are removed again.
     pub fn start(
-        mut source: Box<dyn AudioSource>,
+        source: Box<dyn AudioSource>,
         cfg: RecordConfig,
     ) -> Result<Recorder, RecorderError> {
-        let channels = source.channels();
-        let specs = track_specs(&cfg.labels, channels)?;
+        let specs = track_specs(&cfg.labels, source.channels())?;
+        let created_dir = !cfg.out_dir.exists();
         ensure_empty_dir(&cfg.out_dir)?;
+        let dir = cfg.out_dir.clone();
+        let names: Vec<String> = specs.iter().map(|s| s.file_name.clone()).collect();
+        Self::start_in_dir(source, cfg, specs).map_err(|failure| {
+            if failure.discard_files {
+                remove_session_files(&dir, &names, created_dir);
+            }
+            failure.error
+        })
+    }
+
+    fn start_in_dir(
+        mut source: Box<dyn AudioSource>,
+        cfg: RecordConfig,
+        specs: Vec<TrackSpec>,
+    ) -> Result<Recorder, StartFailure> {
+        let channels = source.channels();
         let tracks = TrackSet::create(&cfg.out_dir, &specs)?;
         let manifest = SessionManifest {
             format_version: 1,
@@ -156,13 +203,21 @@ impl Recorder {
             };
             thread::Builder::new()
                 .name("podcasto-writer".to_string())
-                .spawn(move || job.run())?
+                .spawn(move || job.run())
+                .map_err(RecorderError::from)?
         };
-        if let Err(e) = source.start(sink) {
+        if let Err(error) = source.start(sink) {
             stop.store(true, Ordering::Release);
-            stats.fail(e.to_string());
-            let _ = writer.join();
-            return Err(e);
+            stats.fail(error.to_string());
+            let captured = writer
+                .join()
+                .ok()
+                .and_then(Result::ok)
+                .is_some_and(|s| s.frames_written > 0);
+            return Err(StartFailure {
+                error,
+                discard_files: !captured,
+            });
         }
         Ok(Recorder {
             source,

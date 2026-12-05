@@ -36,6 +36,55 @@ fn read_u32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
 }
 
+/// Takes the advisory lock a recording holds on its tracks; fails if a recorder has it.
+pub(crate) fn lock_exclusive(file: &File, path: &Path) -> Result<(), RecorderError> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => {
+            Err(RecorderError::SessionInProgress(path.to_path_buf()))
+        }
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// True if well-formed chunks start at `pos` and end exactly at the end of the file.
+fn chunks_reach_end(file: &mut File, mut pos: u64, len: u64) -> Result<bool, RecorderError> {
+    while pos + 8 <= len {
+        let mut header = [0u8; 8];
+        file.seek(SeekFrom::Start(pos))?;
+        file.read_exact(&mut header)?;
+        if !header[..4]
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b' ')
+        {
+            return Ok(false);
+        }
+        let size = u64::from(read_u32(&header[4..8]));
+        pos += 8 + size + (size & 1);
+    }
+    Ok(pos == len)
+}
+
+/// Cuts the file at `end` and makes the RIFF and data sizes describe `data_bytes` of audio.
+fn rewrite_sizes(
+    file: &mut File,
+    path: &Path,
+    layout: &Layout,
+    data_bytes: u64,
+) -> Result<(), RecorderError> {
+    let data_size =
+        u32::try_from(data_bytes).map_err(|_| invalid(path, "data exceeds the 4 GiB WAV limit"))?;
+    let end = layout.data_start + data_bytes;
+    let riff_size = u32::try_from(end - 8).map_err(|_| invalid(path, "file exceeds 4 GiB"))?;
+    file.set_len(end)?;
+    file.seek(SeekFrom::Start(4))?;
+    file.write_all(&riff_size.to_le_bytes())?;
+    file.seek(SeekFrom::Start(layout.data_start - 4))?;
+    file.write_all(&data_size.to_le_bytes())?;
+    file.sync_all()?;
+    Ok(())
+}
+
 fn read_layout(file: &mut File, path: &Path, len: u64) -> Result<Layout, RecorderError> {
     let mut head = [0u8; 12];
     file.read_exact(&mut head)
@@ -79,10 +128,25 @@ fn read_layout(file: &mut File, path: &Path, len: u64) -> Result<Layout, Recorde
 }
 
 /// Makes the header describe every whole frame on disk; drops a partial trailing frame.
+/// A file whose data chunk is followed by well-formed chunks (written by another tool)
+/// is consistent and left alone. Refuses a track that a running recording holds.
 pub fn repair_wav(path: &Path) -> Result<RepairReport, RecorderError> {
     let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    lock_exclusive(&file, path)?;
     let len = file.metadata()?.len();
     let layout = read_layout(&mut file, path, len)?;
+    let header_frames = u64::from(layout.data_size) / layout.block_align;
+
+    let declared_size = u64::from(layout.data_size);
+    let declared_end = layout.data_start + declared_size + (declared_size & 1);
+    if declared_size > 0 && declared_end < len && chunks_reach_end(&mut file, declared_end, len)? {
+        return Ok(RepairReport {
+            file: path.to_path_buf(),
+            header_frames,
+            recovered_frames: header_frames,
+            changed: false,
+        });
+    }
 
     let available = len.saturating_sub(layout.data_start);
     let frames = available / layout.block_align;
@@ -94,19 +158,35 @@ pub fn repair_wav(path: &Path) -> Result<RepairReport, RecorderError> {
 
     let changed = layout.data_size != data_size || layout.riff_size != riff_size || len != end;
     if changed {
-        file.set_len(end)?;
-        file.seek(SeekFrom::Start(4))?;
-        file.write_all(&riff_size.to_le_bytes())?;
-        file.seek(SeekFrom::Start(layout.data_start - 4))?;
-        file.write_all(&data_size.to_le_bytes())?;
-        file.sync_all()?;
+        rewrite_sizes(&mut file, path, &layout, data_bytes)?;
     }
     Ok(RepairReport {
         file: path.to_path_buf(),
-        header_frames: u64::from(layout.data_size) / layout.block_align,
+        header_frames,
         recovered_frames: frames,
         changed,
     })
+}
+
+/// Shortens a consistent track (audio is its last chunk) to `frames` frames, so tracks of
+/// one session end together. Returns false if it already has `frames` frames or fewer.
+pub fn trim_wav(path: &Path, frames: u64) -> Result<bool, RecorderError> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    lock_exclusive(&file, path)?;
+    let len = file.metadata()?.len();
+    let layout = read_layout(&mut file, path, len)?;
+    let data_size = u64::from(layout.data_size);
+    if layout.data_start + data_size + (data_size & 1) != len {
+        return Err(invalid(
+            path,
+            "audio is not the last chunk; repair the file first",
+        ));
+    }
+    if frames >= data_size / layout.block_align {
+        return Ok(false);
+    }
+    rewrite_sizes(&mut file, path, &layout, frames * layout.block_align)?;
+    Ok(true)
 }
 
 #[cfg(test)]
@@ -121,14 +201,14 @@ mod tests {
         (0..frames).flat_map(|_| [b[0], b[1], b[2]]).collect()
     }
 
-    /// Flushed at 4800 frames, then 2400 more frames reach the file without a header update.
+    /// Header written at 4800 frames, then 2400 more frames reach the file without a header
+    /// update — the state a SIGKILL leaves between two checkpoints.
     fn stale_header_file() -> (tempfile::TempDir, PathBuf) {
         let dir = temp_dir();
         let specs = specs(&["a"]);
         let mut set = TrackSet::create(dir.path(), &specs).unwrap();
         set.write_interleaved(&vec![0.5; 4800]).unwrap();
-        set.flush().unwrap();
-        std::mem::forget(set); // simulate SIGKILL: no finalize
+        set.finalize().unwrap();
         let path = dir.path().join(&specs[0].file_name);
         let mut f = std::fs::OpenOptions::new()
             .append(true)
@@ -175,6 +255,53 @@ mod tests {
         let r = hound::WavReader::open(&path).unwrap();
         assert_eq!(r.len(), 7200);
         assert_eq!(r.into_samples::<i32>().last().unwrap().unwrap(), 1000);
+    }
+
+    #[test]
+    fn repair_refuses_track_being_recorded() {
+        let dir = temp_dir();
+        let specs = specs(&["a"]);
+        let mut set = TrackSet::create(dir.path(), &specs).unwrap();
+        set.write_interleaved(&vec![0.5; 480]).unwrap();
+        set.flush().unwrap();
+        let path = dir.path().join(&specs[0].file_name);
+        let before = std::fs::read(&path).unwrap();
+        let err = repair_wav(&path).unwrap_err();
+        assert!(matches!(err, RecorderError::SessionInProgress(_)), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        set.finalize().unwrap();
+    }
+
+    #[test]
+    fn repair_leaves_trailing_chunks_alone() {
+        let dir = temp_dir();
+        let specs = specs(&["a"]);
+        let mut set = TrackSet::create(dir.path(), &specs).unwrap();
+        set.write_interleaved(&vec![0.5; 480]).unwrap();
+        set.finalize().unwrap();
+        let path = dir.path().join(&specs[0].file_name);
+        // A foreign tool appended a metadata chunk after the audio and updated the RIFF size.
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.extend_from_slice(b"LIST\x0a\x00\x00\x00INFOISFTab");
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        std::fs::write(&path, &bytes).unwrap();
+
+        let report = repair_wav(&path).unwrap();
+        assert!(!report.changed);
+        assert_eq!(report.recovered_frames, 480);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn trim_wav_cuts_to_frame_count() {
+        let (_dir, path) = stale_header_file();
+        repair_wav(&path).unwrap();
+        assert!(trim_wav(&path, 5000).unwrap());
+        let r = hound::WavReader::open(&path).unwrap();
+        assert_eq!(r.len(), 5000);
+        assert!(!trim_wav(&path, 6000).unwrap());
+        assert_eq!(hound::WavReader::open(&path).unwrap().len(), 5000);
     }
 
     #[test]
