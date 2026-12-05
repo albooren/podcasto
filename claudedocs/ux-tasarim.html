@@ -1,0 +1,964 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Podcasto UX Tasarımı</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@500&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: bir ürün tasarım dokümanı, ekip okuyup karar verecek
+   IDEA yayın stüdyosu konsolu: tally ışığı (kırmızı = kayıtta), kanal şeritleri, sinyal yolu
+   PICTURE ilk ekranda host stüdyo penceresinin tam mock-up'ı; altta akış ve durum diyagramları
+   COLOUR beyaz zemin, grafit uygulama penceresi, tally kırmızısı #e5262b vurgu, mavi canlı bağlantı, yeşil/amber durum
+   TYPE Archivo başlık + IBM Plex Sans metin, zaman kodları Plex Mono
+   LAYOUT başlık + sonuç üstte, altında tam genişlik koyu bant içinde pencere; telefonda pencere yatay kaydırılır */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1012);--ink:light-dark(#141414,#ececec);--mut:light-dark(#5b5d63,#a3a6ad);--line:light-dark(#e2e3e6,#2a2c31);--panel:light-dark(#f4f5f7,#17181b);--band:light-dark(#e9eaed,#08090a);--rec:#e5262b;--ok:light-dark(#1a8a50,#3fc07c);--warn:light-dark(#b87300,#f0a830);--live:light-dark(#2457e0,#6d95ff)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "IBM Plex Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Archivo,system-ui,sans-serif;letter-spacing:-.02em;line-height:1.08;text-wrap:balance;margin:0}
+h1{font-size:clamp(32px,5vw,50px);font-weight:800}
+h2{font-size:clamp(26px,3.2vw,34px);font-weight:700;margin-bottom:10px}
+h3{font-size:19px;font-weight:700;margin:0 0 6px}
+p{margin:0 0 12px;max-width:70ch}
+.band{padding:clamp(28px,4vw,56px) max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{font-size:18px;color:var(--ink);max-width:62ch}
+.mut{color:var(--mut)}
+.small{font-size:14px}
+.tc{font-family:"IBM Plex Mono",ui-monospace,monospace;font-variant-numeric:tabular-nums;white-space:nowrap}
+.scroll{overflow-x:auto}
+nav.scroll{display:flex;gap:6px;margin-top:22px;padding-bottom:4px}
+nav.scroll a{flex:none;color:var(--ink);text-decoration:none;border:1px solid var(--line);border-radius:99px;padding:8px 14px;font-size:14px;font-weight:500}
+nav.scroll a:hover,nav.scroll a:focus-visible{border-color:var(--ink);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5;background:var(--bg);padding:10px 0}}
+.top{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:end}
+.rules{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.rules li{padding-left:22px;position:relative;font-size:15px}
+.rules li::before{content:"";position:absolute;left:0;top:7px;width:10px;height:10px;border-radius:50%;background:var(--rec)}
+.stage{background:var(--band)}
+.cap{font-size:14px;color:var(--mut);margin-top:12px;max-width:none}
+section.band+section.band{border-top:1px solid var(--line)}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,3vw,40px);align-items:start}
+.anno{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:8px;font-size:15px}
+.anno b{font-weight:600}
+.anno li{display:grid;grid-template-columns:26px minmax(0,1fr);gap:8px}
+.pin{width:22px;height:22px;border-radius:50%;background:var(--rec);color:#fff;font:600 12px/22px "IBM Plex Sans",sans-serif;text-align:center}
+@media(max-width:860px){.top,.grid2{grid-template-columns:minmax(0,1fr)}}
+
+/* ---- uygulama penceresi (mock-up) ---- */
+.win{--a1:#1b1c1f;--a2:#232428;--a3:#2e3035;--a4:#3a3c42;--at:#e9e9eb;--am:#9a9ca3;background:var(--a1);color:var(--at);border-radius:12px;box-shadow:0 1px 0 #ffffff14 inset,0 18px 40px -18px #0009;font:13px/1.35 -apple-system,"SF Pro Text",system-ui,sans-serif;overflow:hidden;border:1px solid #000}
+.win button{font:inherit;color:inherit;cursor:pointer}
+.tb{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;background:var(--a2);border-bottom:1px solid #000}
+.dots{display:flex;gap:7px}.dots i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.dots i:nth-child(2){background:#febc2e}.dots i:nth-child(3){background:#28c840}
+.tb .t{flex:1;text-align:center;color:var(--am);font-weight:500}
+.chip{display:inline-flex;align-items:center;gap:5px;border-radius:6px;padding:2px 7px;font-size:11px;font-weight:600;background:var(--a3);color:var(--at);white-space:nowrap}
+.chip.r{background:#e5262b26;color:#ff7275}.chip.g{background:#3fc07c22;color:#5fd394}.chip.y{background:#f0a83026;color:#f4bd5b}.chip.b{background:#6d95ff26;color:#9cb6ff}
+.led{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+.tool{display:flex;align-items:center;gap:10px;padding:10px 12px;background:var(--a1);border-bottom:1px solid #000;flex-wrap:wrap}
+.rec{display:inline-flex;align-items:center;gap:8px;background:#e5262b;border:0;border-radius:8px;padding:8px 14px;font-weight:700;color:#fff!important}
+.rec .sq{width:10px;height:10px;background:#fff;border-radius:2px}
+.clock{font:600 22px/1 "IBM Plex Mono",ui-monospace,monospace;letter-spacing:.02em}
+.btn{background:var(--a3);border:1px solid #ffffff10;border-radius:7px;padding:7px 11px;font-weight:500;white-space:nowrap}
+.btn.on{background:#6d95ff;color:#0b1020}
+.btn:focus-visible,.rec:focus-visible,.sb:focus-visible{outline:2px solid #9cb6ff;outline-offset:2px}
+.sp{flex:1}
+.body{display:grid;grid-template-columns:minmax(0,1fr) 250px}
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding:10px}
+.tile{position:relative;aspect-ratio:16/9;border-radius:8px;overflow:hidden;background:#2a2d33;outline:2px solid transparent}
+.tile.spk{outline-color:#3fc07c}
+.tile svg{position:absolute;inset:0;width:100%;height:100%}
+.tile .tl,.tile .tr,.tile .bl,.tile .br{position:absolute;display:flex;gap:5px;align-items:center}
+.tile .tl{left:8px;top:8px}.tile .tr{right:8px;top:8px}.tile .bl{left:8px;bottom:8px}.tile .br{right:8px;bottom:8px}
+.nm{background:#000a;border-radius:6px;padding:3px 8px;font-weight:600}
+.dim{position:absolute;inset:0;background:#111316e6;display:grid;place-content:center;text-align:center;gap:6px;padding:12px}
+.dim b{font-size:14px}
+.side{background:var(--a2);border-left:1px solid #000;padding:12px;display:grid;gap:14px;align-content:start}
+.side h4{margin:0 0 6px;font-size:11px;font-weight:600;color:var(--am)}
+.hrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;padding:7px 0;border-top:1px solid #ffffff10}
+.hrow .s{color:var(--am);font-size:12px;grid-column:1/-1}
+.bar{height:4px;border-radius:2px;background:var(--a4);grid-column:1/-1;overflow:hidden}.bar i{display:block;height:100%;background:#6d95ff}
+.mk{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px;padding:4px 0;font-size:12px}
+.mixer{display:flex;gap:6px;padding:10px;background:var(--a2);border-top:1px solid #000;overflow-x:auto}
+.strip{flex:0 0 112px;background:var(--a1);border-radius:8px;padding:8px;display:grid;gap:7px;justify-items:center}
+.strip.master{flex-basis:96px;background:#141518}
+.strip .n{font-weight:600;font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.gain{font:500 11px "IBM Plex Mono",monospace;color:var(--am)}
+.mf{display:flex;gap:10px;height:118px;align-items:stretch}
+.meter{display:flex;gap:2px}
+.meter i{width:5px;border-radius:2px;background:linear-gradient(to top,#3fc07c 0 62%,#f0c040 62% 84%,#e5262b 84%);position:relative;overflow:hidden}
+.meter i::after{content:"";position:absolute;left:0;right:0;top:0;height:var(--o,60%);background:#0b0c0e}
+.fader{position:relative;width:6px;border-radius:3px;background:#0b0c0e}
+.fader b{position:absolute;left:50%;width:26px;height:12px;margin-left:-13px;border-radius:3px;background:linear-gradient(#d9dadd,#8d8f95);bottom:var(--f,60%);box-shadow:0 2px 3px #0008}
+.sbs{display:grid;grid-template-columns:1fr 1fr;gap:4px;width:100%}
+.sb{border:0;border-radius:5px;padding:5px 0;font-size:10.5px;font-weight:600;background:var(--a3);color:var(--am)}
+.sb.m{background:#f0a830;color:#1b1200}.sb.x{background:#36c2b4;color:#06201d}.sb.w{grid-column:1/-1;background:transparent;border:1px solid #ffffff2a;color:var(--at)}.sb.s{background:#f4d35e;color:#1b1200}.sb.c{background:#4a4d55;color:#fff}
+.strip .st{font-size:10.5px;color:var(--am);text-align:center;min-height:2.6em}
+
+/* küçük pencereler */
+.mini{max-width:520px}
+.gbody{padding:12px;display:grid;gap:10px}
+.banner{display:flex;align-items:center;gap:8px;background:#e5262b;color:#fff;border-radius:8px;padding:8px 10px;font-weight:600}
+.toast{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:8px;align-items:center;background:var(--a3);border:1px solid #ffffff18;border-radius:10px;padding:10px}
+.ctrls{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
+.rb{width:44px;height:44px;border-radius:50%;border:0;background:var(--a3);display:grid;place-items:center}
+.rb.off{background:#e5262b}
+.rb svg{width:20px;height:20px}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 12px;font-size:12px}
+.kv span:nth-child(odd){color:var(--am)}
+.sel{background:var(--a3);border:1px solid #ffffff14;border-radius:7px;padding:7px 9px;display:flex;justify-content:space-between;gap:8px}
+.chk{display:grid;grid-template-columns:18px minmax(0,1fr) auto;gap:8px;align-items:center;padding:6px 0;border-top:1px solid #ffffff10}
+.ic{width:16px;height:16px;border-radius:50%;display:grid;place-items:center;font-size:10px;font-weight:800;color:#0b0c0e}
+.ic.g{background:#3fc07c}.ic.y{background:#f0a830}.ic.r{background:#e5262b;color:#fff}
+.hm{display:flex;gap:2px;height:10px;align-items:stretch}
+.hm i{flex:1;border-radius:1px;background:#3fc07c}.hm i.o{background:var(--a4)}
+.trk{display:grid;grid-template-columns:minmax(0,1.3fr) 76px minmax(0,1fr) auto;gap:10px;align-items:center;padding:8px 0;border-top:1px solid #ffffff10}
+.trk .bar{grid-column:auto}
+.trk .sz{font:500 11px "IBM Plex Mono",monospace;color:var(--am);text-align:right;white-space:nowrap}
+.cta{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;padding-top:6px}
+.btn.p{background:#6d95ff;color:#0b1020;font-weight:600}
+
+/* oda kurulumu */
+.lay{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.lay .col{padding:12px;display:grid;gap:8px;align-content:start}
+.lay .col+.col{border-left:1px solid #000;background:var(--a2)}
+.lay h4{margin:2px 0 2px;font-size:11px;font-weight:600;color:var(--am)}
+.inrow{display:grid;grid-template-columns:58px 64px 14px minmax(0,1fr) 14px minmax(0,1.25fr);gap:8px;align-items:center;padding:8px;border-radius:8px;background:var(--a2)}
+.inrow .hm{height:8px}
+.inrow .ar{color:var(--am);text-align:center}
+.inrow.off{opacity:.55}
+.cams{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.cams .tile .tl,.cams .tile .bl{gap:4px}
+.foot{display:flex;gap:8px;flex-wrap:wrap;padding:10px 12px;border-top:1px solid #000;background:var(--a1);align-items:center}
+.mc{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:10px;padding:10px}
+.srcs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;align-content:start}
+.tile.pgm{outline:2px solid #e5262b}
+.tile.pvw{outline:2px solid #3fc07c}
+.key{background:#000a;border-radius:5px;padding:1px 6px;font:600 11px "IBM Plex Mono",monospace}
+.tlw{padding:0 10px 12px}
+.tline{display:flex;height:26px;border-radius:6px;overflow:hidden;gap:2px}
+.tline span{display:grid;place-items:center;font-size:11px;font-weight:600;color:#0b0c0e;white-space:nowrap;overflow:hidden}
+.tticks{display:flex;justify-content:space-between;color:var(--am);font-size:11px;margin-top:4px}
+.cA{background:#6d95ff}.cB{background:#f0a830}.cC{background:#8a8d94}.cM{background:#3fc07c}
+.lg{display:flex;gap:12px;flex-wrap:wrap;font-size:11px;color:var(--am);margin-top:6px}
+.lg i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:5px;vertical-align:-1px}
+
+/* kurul */
+.pz{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:16px}
+.pz div{border-top:1.5px solid var(--ink);padding-top:10px;font-size:14.5px}
+.pz b{display:block;font-family:Archivo,sans-serif;font-size:17px}
+.pz q{display:block;margin-top:6px;color:var(--mut)}
+.deb{display:grid;gap:12px;margin-top:14px}
+.deb div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:16px;padding:14px;border-radius:10px;background:var(--panel);border:1px solid var(--line);font-size:14.5px}
+.deb h3{font-size:16px}
+.pr{display:inline-block;font-size:12px;font-weight:700;border-radius:5px;padding:2px 7px;white-space:nowrap}
+.pr.p0{background:var(--rec);color:#fff}.pr.p1{background:color-mix(in srgb,var(--live) 18%,transparent);color:var(--live)}.pr.p2{background:color-mix(in srgb,var(--mut) 16%,transparent);color:var(--mut)}
+.st2{font-size:12.5px;font-weight:600;white-space:nowrap}.st2.d{color:var(--ok)}.st2.r{color:var(--mut)}
+.kc{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px;margin-top:18px}
+.kc ul{margin:6px 0 0;padding-left:18px;font-size:14.5px;display:grid;gap:6px}
+@media(max-width:860px){.pz,.kc,.deb div{grid-template-columns:minmax(0,1fr)}}
+
+/* diyagramlar */
+figure{margin:0}
+.dg{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+.dg svg{display:block;width:100%;height:auto;min-width:760px}
+.dg svg text{font:13px "IBM Plex Sans",sans-serif;fill:currentColor;paint-order:stroke;stroke:var(--panel);stroke-width:4px;stroke-linejoin:round}
+.dg svg .hd{font-weight:600}
+.dg svg .ph{font-size:12px;fill:var(--mut);stroke:none}
+.pipe{list-style:none;padding:0;margin:18px 0 0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px 14px;counter-reset:s}
+.pipe li{position:relative;padding:14px 14px 14px 14px;border-radius:10px;background:var(--panel);border:1px solid var(--line);font-size:14px}
+.pipe li b{display:block;font-family:Archivo,sans-serif;font-size:16px;margin-bottom:4px}
+.pipe li .k{display:inline-block;font-size:12px;font-weight:600;border-radius:5px;padding:1px 6px;margin-top:6px;background:color-mix(in srgb,var(--live) 14%,transparent);color:var(--live)}
+.pipe li .k.f{background:color-mix(in srgb,var(--warn) 16%,transparent);color:var(--warn)}
+@media(max-width:900px){.pipe{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:480px){.pipe{grid-template-columns:minmax(0,1fr)}}
+
+/* tablolar */
+table{border-collapse:collapse;width:100%;font-size:14.5px}
+th{text-align:left;font-weight:600;font-size:13px;color:var(--mut);padding:8px 10px;border-bottom:1.5px solid var(--ink)}
+td{padding:10px;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child{font-weight:600}
+.risk{display:inline-block;font-size:12px;font-weight:600;border-radius:5px;padding:2px 7px;white-space:nowrap}
+.risk.k{background:color-mix(in srgb,var(--rec) 15%,transparent);color:var(--rec)}
+.risk.y{background:color-mix(in srgb,var(--warn) 18%,transparent);color:var(--warn)}
+.risk.o{background:color-mix(in srgb,var(--mut) 15%,transparent);color:var(--mut)}
+.filters{display:flex;flex-wrap:wrap;gap:6px;margin:16px 0 12px;align-items:center}
+.filters button{font:500 14px "IBM Plex Sans",sans-serif;min-height:40px;padding:0 14px;border-radius:99px;border:1px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.filters button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.filters button:focus-visible,#q:focus-visible{outline:2px solid var(--live);outline-offset:2px}
+#q{font:16px "IBM Plex Sans",sans-serif;min-height:42px;padding:0 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:min(320px,100%);margin-left:auto}
+.count{font-size:14px;color:var(--mut);margin:0 0 6px}
+@media(max-width:600px){table{font-size:13.5px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:8px;border:0;padding:3px 0}.stack td::before{content:attr(data-l);color:var(--mut);font-weight:500;font-size:12.5px}#q{margin-left:0}}
+.qs{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px 28px;margin-top:10px}
+.qs div{border-top:1.5px solid var(--ink);padding-top:10px}
+@media(max-width:700px){.qs{grid-template-columns:minmax(0,1fr)}}
+@media(prefers-reduced-motion:no-preference){.recdot{animation:bl 1.6s ease-in-out infinite}@keyframes bl{50%{opacity:.35}}}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <linearGradient id="bgA" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a4150"/><stop offset="1" stop-color="#1d2028"/></linearGradient>
+    <linearGradient id="bgB" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4b3d36"/><stop offset="1" stop-color="#221c1a"/></linearGradient>
+    <linearGradient id="bgC" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#2f4a45"/><stop offset="1" stop-color="#16211f"/></linearGradient>
+    <symbol id="person" viewBox="0 0 160 90" preserveAspectRatio="xMidYMax slice">
+      <rect x="0" y="0" width="160" height="62" fill="#ffffff08"/>
+      <rect x="112" y="10" width="34" height="44" rx="3" fill="#ffffff0d"/>
+      <path d="M40 90c2-20 18-31 40-31s38 11 40 31z" fill="#5b6270"/>
+      <path d="M80 59c-14 0-26 6-33 16 8-6 19-9 33-9z" fill="#ffffff14"/>
+      <ellipse cx="80" cy="40" rx="15" ry="17" fill="#c99a7b"/>
+      <path d="M65 37c0-11 7-18 15-18s15 7 15 18c-4-6-9-8-15-8s-11 2-15 8z" fill="#2b2320"/>
+      <path d="M93 34a15 17 0 0 1-6 22c4-6 5-14 6-22z" fill="#00000026"/>
+      <rect x="84" y="62" width="5" height="16" rx="2" fill="#1a1b1e"/>
+      <ellipse cx="86.5" cy="61" rx="6" ry="7" fill="#2a2c30"/>
+    </symbol>
+    <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8.5 21h7" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round"/></symbol>
+    <symbol id="i-cam" viewBox="0 0 24 24"><rect x="3" y="7" width="13" height="10" rx="2" fill="currentColor"/><path d="M16 11l5-3v8l-5-3z" fill="currentColor"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M4 4l16 16" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></symbol>
+  </defs>
+</svg>
+
+<header class="band" style="padding-bottom:20px">
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Podcasto: arayüz, akışlar ve uç durumlar</h1>
+        <p class="lede" style="margin-top:14px">Tasarımın tek kuralı: <b>kayıt asla ağa bağlı değildir.</b> Her cihaz kendi sesini ve 4K görüntüsünü yerelde kaydeder. Canlı bağlantı sadece konuşmak ve yönetmek içindir. Arayüz bu yüzden host'a iki şeyi aynı anda gösterir: canlıda ne duyulduğunu ve her konuğun kaydının ne durumda olduğunu.</p>
+        <p class="small mut">Bu sürüm, altı kurgusal podcaster'dan oluşan kurulun raporuna göre güncellendi. 7 zorunlu (P0) değişikliğin hepsi işlendi. Ayrıntılar <a href="#kurul" style="color:inherit">Podcaster kurulu</a> bölümünde.</p>
+      </div>
+      <ul class="rules">
+        <li><b>Ses önce gelir.</b> Disk azalırsa video durur, ses sürer. Aktarımda önce ses gider.</li>
+        <li><b>Konuğa verilen söz gerçektir.</b> "Kurgudan çıkar" sesi saklar ve bunu söyler. "Kayıt dışı" hiç yazmaz.</li>
+        <li><b>Konuk her zaman bilir.</b> Kaydediliyor mu, susturuldu mu, aktarım nerede, hep görünür.</li>
+        <li><b>Gizlilik konuktadır.</b> Host mikrofonu kapatabilir, açamaz. Görüntü kararı konuğundur. Ses silme kararı host'tadır ve bu davette önceden yazılır.</li>
+      </ul>
+    </div>
+    <nav class="scroll" aria-label="Bölümler">
+      <a href="#studyo">Host stüdyosu</a><a href="#konuk">Konuk ekranı</a><a href="#greenroom">Green room</a><a href="#aktarim">Aktarım ve birleştirme</a><a href="#oda">Oda kurulumu</a><a href="#kontroller">Kontrol semantiği</a><a href="#akis">Oturum akışı</a><a href="#durum">Durum makinesi</a><a href="#birlestirme">Birleştirme hattı</a><a href="#edge">Uç durumlar</a><a href="#kurul">Podcaster kurulu</a><a href="#sorular">Açık sorular</a>
+    </nav>
+  </div>
+</header>
+
+<!-- ============ HOST STÜDYO ============ -->
+<section class="band stage" id="studyo">
+  <div class="wrap">
+    <div class="scroll"><div style="min-width:980px">
+    <div class="win" role="img" aria-label="Host stüdyo penceresi mock-up'ı: üstte kayıt düğmesi ve zaman kodu, ortada üç video karosu, sağda kayıt sağlığı paneli, altta kanal şeritleri">
+      <div class="tb"><div class="dots"><i></i><i></i><i></i></div><div class="t">Bölüm 42 · Rust ile gerçek zamanlı ses</div><span class="chip b">Host</span></div>
+      <div class="tool">
+        <button class="rec" type="button"><span class="sq"></span>Durdurmak için basılı tut</button>
+        <span class="clock">00:42:17</span>
+        <span class="chip r"><span class="led recdot"></span>Kayıtta 3/3 kişi · 6 kaynak</span>
+        <span class="sp"></span>
+        <button class="btn" type="button">İşaret ekle  ⌘M</button>
+        <button class="btn on" type="button">Talkback: Deniz</button>
+        <button class="btn" type="button">Görünüm: Gelişmiş</button>
+        <button class="btn" type="button">Davet et</button>
+        <span class="chip g"><span class="led"></span>Canlı 38 ms</span>
+      </div>
+      <div class="body">
+        <div>
+          <div class="tiles">
+            <div class="tile">
+              <svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgA)"/><use href="#person"/></svg>
+              <div class="tl"><span class="chip r"><span class="led"></span>Yerel 4K</span></div>
+              <div class="tr"><span class="chip g">Disk 3 sa 10 dk</span></div>
+              <div class="bl"><span class="nm">Sen (host)</span></div>
+              <div class="br"><span class="chip y">Talkback: kurgudan çıkarılıyor</span></div>
+            </div>
+            <div class="tile spk">
+              <svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgB)"/><use href="#person"/></svg>
+              <div class="tl"><span class="chip r"><span class="led"></span>Yerel 4K</span><span class="chip b">Aktarım %72</span></div>
+              <div class="tr"><span class="chip g">Senkron +3 ms</span></div>
+              <div class="bl"><span class="nm">Deniz · konuşuyor</span></div>
+              <div class="br"><span class="chip">Canlı 1080p</span></div>
+            </div>
+            <div class="tile">
+              <svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgC)"/><use href="#person"/></svg>
+              <div class="dim"><b>Bağlantı koptu · 00:00:41</b><span style="color:#c9cbd0">Mert'in cihazı yerel kayda devam ediyor.<br>Yeniden bağlanınca senkron doğrulanacak.</span><span><span class="chip y">Son sinyal 00:41:36</span></span></div>
+              <div class="bl"><span class="nm">Mert</span></div>
+            </div>
+            <div class="tile" style="background:#202226;display:grid;place-content:center;text-align:center;gap:8px;color:#9a9ca3">
+              <span style="font-weight:600;color:#e9e9eb">Program çıktısı</span>
+              <span>Aktif konuşmacı · 1080p önizleme</span>
+              <span><span class="chip">Izgara</span> <span class="chip b">Konuşmacı</span> <span class="chip">Yan yana</span></span>
+            </div>
+          </div>
+        </div>
+        <aside class="side">
+          <div>
+            <h4>Kayıt sağlığı</h4>
+            <div class="hrow"><b>Sen</b><span class="chip g">Sağlıklı</span><span class="s">Disk 3 sa 10 dk · CPU %31 · frame kaybı 0</span></div>
+            <div class="hrow"><b>Deniz</b><span class="chip g">Sağlıklı</span><span class="s">Ses aktarımı tamam · video 2 dk geride</span><div class="bar"><i style="width:72%"></i></div></div>
+            <div class="hrow"><b>Mert</b><span class="chip y">Çevrimdışı</span><span class="s">Yerel kayıt sürüyor (son rapor) · aktarım %41'de duraklatıldı</span><div class="bar"><i style="width:41%;background:#f0a830"></i></div></div>
+          </div>
+          <div>
+            <h4>İşaretler</h4>
+            <div class="mk"><span class="tc">00:12:04</span><span>Güzel an: tanıtım klibi</span></div>
+            <div class="mk"><span class="tc">00:31:40</span><span>Kes: telefon çaldı</span></div>
+            <div class="mk"><span class="tc">00:38:02</span><span style="color:#6fe0d4">Kurgudan çıkar: Deniz (1 dk 12 sn)</span></div>
+          </div>
+        </aside>
+      </div>
+      <div class="mixer">
+        <div class="strip"><span class="n">Sen</span><span class="gain">+18 dB</span><div class="mf"><div class="meter"><i style="--o:48%"></i><i style="--o:52%"></i></div><div class="fader"><b style="--f:62%"></b></div></div><div class="sbs"><button class="sb" type="button">Sustur</button><button class="sb" type="button">Solo</button><button class="sb" type="button">Çıkar</button><button class="sb" type="button">Kamera</button><button class="sb w" type="button">Kayıt dışı…</button></div><span class="st">Shure SM7B · 48 kHz</span></div>
+        <div class="strip"><span class="n">Deniz</span><span class="gain">+6 dB</span><div class="mf"><div class="meter"><i style="--o:22%"></i><i style="--o:26%"></i></div><div class="fader"><b style="--f:70%"></b></div></div><div class="sbs"><button class="sb" type="button">Sustur</button><button class="sb" type="button">Solo</button><button class="sb x" type="button">Çıkar</button><button class="sb" type="button">Kamera</button><button class="sb w" type="button">Kayıt dışı…</button></div><span class="st">Rode NT-USB · kulaklık var</span></div>
+        <div class="strip"><span class="n">Mert</span><span class="gain">0 dB</span><div class="mf"><div class="meter"><i style="--o:100%"></i><i style="--o:100%"></i></div><div class="fader"><b style="--f:60%"></b></div></div><div class="sbs"><button class="sb m" type="button">Susturuldu</button><button class="sb" type="button">Solo</button><button class="sb" type="button">Çıkar</button><button class="sb c" type="button">Kamera kapalı</button><button class="sb w" type="button">Kayıt dışı…</button></div><span class="st">Canlı sinyal yok</span></div>
+        <div class="strip"><span class="n">Jingle'lar</span><span class="gain">−4 dB</span><div class="mf"><div class="meter"><i style="--o:100%"></i><i style="--o:100%"></i></div><div class="fader"><b style="--f:55%"></b></div></div><div class="sbs"><button class="sb" type="button">Giriş</button><button class="sb" type="button">Geçiş</button><button class="sb" type="button">Alkış</button><button class="sb" type="button">Kapanış</button></div><span class="st">Gelişmiş görünümde. Ayrı izde kaydedilir.</span></div>
+        <div class="strip master"><span class="n">Monitör</span><span class="gain">seviye</span><div class="mf"><div class="meter"><i style="--o:34%"></i><i style="--o:36%"></i></div><div class="fader"><b style="--f:66%"></b></div></div><span class="st">Sadece senin kulaklığın. Kayda etkisi yok.</span></div>
+      </div>
+    </div>
+    </div></div>
+    <ul class="anno grid2" style="margin-top:18px">
+      <li><span class="pin">1</span><span><b>Tally sayacı.</b> "Kayıtta 3/3 kişi · 6 kaynak" kaydın tek gerçek göstergesidir. Uzak ve oda oturumunda aynı biçimde sayar. Bir kaynak rapor vermezse sayı ve renk değişir. Durdurmak için düğme basılı tutulur, böylece kayıt yanlışlıkla durmaz.</span></li>
+      <li><span class="pin">2</span><span><b>Karo rozetleri canlıyı değil kaydı anlatır.</b> Sol üstte yerel kayıt ve aktarım, sağ üstte senkron sapması ve disk süresi.</span></li>
+      <li><span class="pin">3</span><span><b>Kopan konuk karosu gizlenmez.</b> Kopma süresi ve "yerel kayıt sürüyor" bilgisi gösterilir. Host'un panik yapıp kaydı durdurmasının önüne geçer.</span></li>
+      <li><span class="pin">4</span><span><b>Şeritte üç ayrı kontrol var.</b> "Sustur" (amber) canlıyı keser. "Çıkar" (turkuaz) sesi saklar, aralığı kurgudan çıkarılacak diye işaretler. "Kayıt dışı…" onay ister, tüm cihazlarda yazmayı durdurur ve geri alınamaz. Kırmızı yalnızca "kayıtta" demektir.</span></li>
+      <li><span class="pin">5</span><span><b>Monitör şeridi kayda dokunmaz.</b> Solo, fader ve monitör seviyesi yalnızca host'un duyduğunu değiştirir. Kayıtlar her zaman ham ve kanal başınadır.</span></li>
+      <li><span class="pin">6</span><span><b>Talkback geçicidir.</b> Basılı tutulunca aktiftir (push-to-talk). Aktifken hem host'un hem hedef konuğun izi o aralık için "kurgudan çıkar" işaretlenir. Odada talkback sesi mikrofonlara sızabilir, bu durumda uyarı verilir.</span></li>
+      <li><span class="pin">7</span><span><b>Basit ve gelişmiş görünüm.</b> Basit görünümde şeritte yalnızca Sustur, Çıkar, Kayıt dışı ve Kamera kalır. Fader, Solo, gain ve jingle'lar "Gelişmiş" altındadır.</span></li>
+    </ul>
+    <p class="cap">Örnek içerik: isimler, cihazlar ve sayılar temsilidir. Pencere telefonda yatay kaydırılır.</p>
+  </div>
+</section>
+
+<!-- ============ KONUK + GREEN ROOM ============ -->
+<section class="band" id="konuk">
+  <div class="wrap grid2">
+    <div>
+      <h2>Konuk ekranı: ne kaydedildiğini her an bilir</h2>
+      <p>Konuk penceresi sade tutulur. Üç soruya cevap verir: <b>Kaydediliyor muyum? Beni duyuyorlar mı? Dosyalarım gitti mi?</b> Host'tan gelen istekler (mikrofonu açma, kamerayı açma) bir bildirimle gelir ve konuk onaylamadan uygulanmaz.</p>
+      <p>Host konuğu canlıda susturduğunda konuk bunu bir rozette görür. Konuğa gösterilen metin her zaman doğrudur: "Kurgudan çıkar"da <b>"Bu bölüm kurguda çıkarılacak, kayıt sürüyor"</b>, gerçek "Kayıt dışı"nda <b>"Şu an hiçbir cihaz kaydetmiyor"</b>.</p>
+      <p>Konuk kendini susturduğunda yerel kayda sessizlik yazılır. Bu yüzden susturulmuşken konuşursa yerel bir uyarı çıkar: "Sessizdesin". Algılama sadece ses seviyesine bakar, ses kaydetmez.</p>
+      <p class="mut small">Aktarım satırı kaydın ortasında bile görünür. Uygulamayı kapatmaya çalışan konuk "aktarım bitmedi, arka planda sürsün mü?" sorusunu alır.</p>
+    </div>
+    <div class="win mini" role="img" aria-label="Konuk penceresi: kayıt bandı, host karosu, mikrofon açma isteği, kontroller ve aktarım durumu">
+      <div class="tb"><div class="dots"><i></i><i></i><i></i></div><div class="t">Podcasto · Konuk</div></div>
+      <div class="gbody">
+        <div class="banner"><span class="led recdot" style="color:#fff"></span>Kaydediliyor · bu cihazda 4K <span class="sp"></span><span class="tc">00:42:17</span></div>
+        <div class="tile" style="aspect-ratio:16/8"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgA)"/><use href="#person"/></svg><div class="bl"><span class="nm">Host</span></div><div class="tr"><span class="chip">Canlı 1080p</span></div>
+          <div style="position:absolute;right:8px;bottom:8px;width:30%;aspect-ratio:16/9;border-radius:6px;overflow:hidden;outline:2px solid #fff3"><svg style="width:100%;height:100%" aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgB)"/><use href="#person"/></svg></div></div>
+        <div class="toast"><span><b>Host mikrofonunu açmanı istiyor</b><br><span style="color:#9a9ca3">Şu an canlıda susturulmuşsun.</span></span><button class="btn" type="button">Şimdi değil</button><button class="btn p" type="button">Aç</button></div>
+        <div class="ctrls">
+          <button class="rb off" type="button" aria-label="Mikrofon kapalı"><svg aria-hidden="true"><use href="#i-mic"/><use href="#i-x"/></svg></button>
+          <button class="rb" type="button" aria-label="Kamera açık"><svg aria-hidden="true"><use href="#i-cam"/></svg></button>
+          <button class="btn" type="button">Ayrıl</button>
+        </div>
+        <div class="kv">
+          <span>Yerel kayıt</span><span>Ses 48 kHz/24-bit WAV · video 3840×2160 HEVC</span>
+          <span>Boş alan</span><span>211 GB · yaklaşık 9 saat</span>
+          <span>Aktarım</span><span>Ses %100 · video %72 (2 dk geride)</span>
+          <span>Bağlantı</span><span>Doğrudan P2P · 38 ms</span>
+          <span>Kayıt izni</span><span>Ses ✓ · görüntü ✓ · <u>değiştir</u></span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="greenroom">
+  <div class="wrap grid2">
+    <div class="win mini" role="img" aria-label="Green room: cihaz seçimi, mikrofon seviyesi ve hazırlık kontrol listesi">
+      <div class="tb"><div class="dots"><i></i><i></i><i></i></div><div class="t">Bölüm 42'ye katıl · hazırlık</div></div>
+      <div class="gbody">
+        <div class="sel"><span>Mikrofon</span><b>Rode NT-USB</b></div>
+        <div class="hm" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i></div>
+        <div class="sel"><span>Kamera</span><b>Sony ZV-E10 · 4K30</b></div>
+        <div class="sel"><span>Çıkış</span><b>Kulaklık (kablolu)</b></div>
+        <div class="sel"><span>Kayıt kalitesi</span><b>1080p · önerilen <span style="color:#9a9ca3;font-weight:400">(4K / 1080p / sadece ses)</span></b></div>
+        <div>
+          <div class="chk"><span class="ic g">✓</span><span>Mikrofon ve kamera izni</span><span class="chip g">Tamam</span></div>
+          <div class="chk"><span class="ic g">✓</span><span>Kulaklık algılandı, yankı riski yok</span><span class="chip g">Tamam</span></div>
+          <div class="chk"><span class="ic g">✓</span><span>Disk: 2 saatlik 4K için yeterli</span><span class="chip g">211 GB</span></div>
+          <div class="chk"><span class="ic y">!</span><span>Yükleme hızı: 4K kayıttan sonra saatlerce sürer, 1080p önerildi</span><span class="chip y">12 Mbps</span></div>
+          <div class="chk"><span class="ic g">✓</span><span>Saat senkronu</span><span class="chip g">±2 ms</span></div>
+          <div class="chk"><span class="ic g">✓</span><span>Sesim kaydedilebilir</span><span class="chip g">İzin verildi</span></div>
+          <div class="chk"><span class="ic y">–</span><span>Görüntüm kaydedilebilir<br><span style="color:#9a9ca3;font-size:12px">Kapalıyken kameran canlıda açık kalır, sadece kaydedilmez.</span></span><span class="chip y">Sadece canlı</span></div>
+        </div>
+        <div class="cta"><button class="btn" type="button">Ses testi kaydet</button><button class="btn p" type="button">Hazırım, beni al</button></div>
+      </div>
+    </div>
+    <div>
+      <h2>Green room: sorunlar kayıttan önce yakalanır</h2>
+      <p>Uç durumların çoğu bu ekranda önlenir. Bluetooth mikrofon, kulaklık yokluğu, yetersiz disk, eksik izin ve yavaş yükleme kayıt başlamadan görünür. Her kontrol <b>engelleyici</b> (izin yok, disk yok) ya da <b>uyarı</b> (Bluetooth, yavaş ağ) olarak sınıflanır. Uyarıda konuk yine katılabilir, host da aynı uyarıyı görür.</p>
+      <p>"Ses testi kaydet" 5 saniyelik bir kayıt alıp geri çalar. Konuk kendi sesini kayıt kalitesinde duyar. Kayıt onayı bu ekranda alınır ve oturum günlüğüne yazılır.</p>
+      <p><b>Ses ve görüntü izni ayrıdır.</b> Konuk görüntülü konuşup videosunun kaydedilmemesini seçebilir. Host oturum için "video kaydı: herkes / isteğe bağlı / kapalı" ayarını seçer. Bu ayar davet linkinde ve bu ekranda önceden gösterilir. Metin bilinçli olarak "Podcasto görüntünü kaydetmez" der. Karşı taraftaki birinin ekran kaydı alması uygulamanın kontrolünde değildir.</p>
+      <p><b>Kalite ön ayarı ölçüme göre önerilir.</b> 4K video kişi başı saatte 13–14 GB tutar. Disk veya yükleme hızı yetmiyorsa green room 1080p ya da "sadece ses" önerir. Host oturum için en yüksek kaliteyi belirler, konuk daha düşüğünü seçebilir.</p>
+      <p><b>Güvenlik ve makbuz.</b> Yerel kayıt dosyaları oturum anahtarıyla şifrelenir. Aktarım QUIC/TLS ile yapılır, relay yalnızca şifreli trafiği geçirir ve saklamaz. Onay verildiğinde konuğa bir onay makbuzu verilir: hangi izinler, hangi oturum, kim saklayacak, silme kuralı.</p>
+      <p class="mut small">Host tarafında konuk "beklemede" görünür. Kontrol sonuçları host'un kabul düğmesinin yanında özetlenir: "Deniz · 1 uyarı".</p>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="aktarim">
+  <div class="wrap grid2">
+    <div>
+      <h2>Kayıt bitince: aktarım ve birleştirme tek ekranda</h2>
+      <p>Kayıt durduğu an host bu ekranı görür. Her konuğun her dosyası bir satırdır. <b>Ses önce gelir</b>, bu yüzden podcast'in ses versiyonu video beklenmeden hazırlanabilir.</p>
+      <p>Konuk dönmezse oturum tıkanmaz. Host o konuk için canlı kopyayı (Opus) yedek olarak kullanabilir, ya da konuğa "aktarımı tamamla" linki gönderir. Hizalama sonuçları güven derecesiyle gösterilir. Düşük güvenli bir hizalama montaj öncesi kontrol edilmelidir.</p>
+      <h3 style="margin-top:14px">Dosyalar nereye gider</h3>
+      <ul class="small" style="padding-left:18px;margin:0;display:grid;gap:4px">
+        <li>Varsayılan: doğrudan host Mac'ine. Relay içeriği görmez, saklamaz.</li>
+        <li>Host çevrimdışıysa veya uykudaysa dosyalar konuğun cihazında şifreli bekler. Host dönünce aktarım kaldığı yerden sürer.</li>
+        <li>İsteğe bağlı, program bazında: uçtan uca şifreli ara depo. Sunucu içeriği okuyamaz. Seçiliyse davette ve green room'da yazar.</li>
+        <li>Host'un disk süresi hesabına gelmesi beklenen konuk dosyaları da girer.</li>
+      </ul>
+    </div>
+    <div class="win mini" role="img" aria-label="Aktarım ve birleştirme penceresi: dosya satırları, hizalama sonuçları ve dışa aktarım düğmeleri">
+      <div class="tb"><div class="dots"><i></i><i></i><i></i></div><div class="t">Bölüm 42 · kayıt tamamlandı (01:04:52)</div></div>
+      <div class="gbody">
+        <div class="trk"><span>Deniz · ses</span><span class="sz">612 MB</span><div class="bar"><i style="width:100%;background:#3fc07c"></i></div><span class="chip g">Doğrulandı</span></div>
+        <div class="trk"><span>Deniz · video 4K</span><span class="sz">14,1 GB</span><div class="bar"><i style="width:63%"></i></div><span class="chip b">~18 dk</span></div>
+        <div class="trk"><span>Mert · ses</span><span class="sz">598 MB</span><div class="bar"><i style="width:88%;background:#f0a830"></i></div><span class="chip y">Konuk çevrimdışı</span></div>
+        <div class="trk"><span>Mert · video 4K</span><span class="sz">13,6 GB</span><div class="bar"><i style="width:41%;background:#f0a830"></i></div><span class="chip y">Bekliyor</span></div>
+        <div class="kv" style="margin-top:6px">
+          <span>Hizalama</span><span>Deniz +41 ms, drift 0,8 ppm · <b style="color:#5fd394">yüksek güven</b></span>
+          <span></span><span>Mert: ses gelince yapılacak · canlı kopya hazır</span>
+          <span>Olaylar</span><span>2 kurgudan çıkar aralığı (ses saklandı), 3 işaret, 1 kopma (41 sn)</span>
+        </div>
+        <div class="cta"><button class="btn" type="button">Mert'e aktarım linki gönder</button><button class="btn" type="button">Canlı kopyayla tamamla</button><button class="btn p" type="button">Sesi dışa aktar</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ ODA KURULUMU ============ -->
+<section class="band" id="oda">
+  <div class="wrap">
+    <h2>Oda kurulumu: tek ses kartı, birden çok kamera</h2>
+    <p>İki kişi aynı odada, tek ses kartında ve iki yakın + bir genel kamerayla kaydettiğinde ağ, aktarım ve cihazlar arası saat farkı ortadan kalkar. Tüm mikrofonlar ses kartının tek saatinden örneklendiği için örnek düzeyinde senkrondur. Yeni riskler başka yerde: <b>USB bant genişliği, encode kapasitesi, kameraların HDMI gecikmesi ve mikrofonlar arası sızma.</b> Bu yüzden kayıttan önce bir kez kurulan, şablon olarak saklanan bir "Stüdyo düzeni" ekranı eklenir.</p>
+  </div>
+</section>
+<section class="band stage">
+  <div class="wrap">
+    <div class="scroll"><div style="min-width:940px">
+    <div class="win" role="img" aria-label="Stüdyo düzeni penceresi: solda ses kartı girişlerinin kişilere ve kameralara eşlenmesi, sağda üç kamera önizlemesi ve gecikme kalibrasyonu, altta donanım kontrolleri">
+      <div class="tb"><div class="dots"><i></i><i></i><i></i></div><div class="t">Stüdyo düzeni · "İkili masa + genel plan"</div><span class="chip">Şablon</span></div>
+      <div class="lay">
+        <div class="col">
+          <h4>Ses kartı · Focusrite Scarlett 8i6 · 48 kHz · saat: dahili</h4>
+          <div class="inrow"><b>Giriş 1</b><div class="hm" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i class="o"></i><i class="o"></i><i class="o"></i></div><span class="ar">→</span><div class="sel"><span>Kişi</span><b>Sen</b></div><span class="ar">←</span><div class="sel"><span>Yakın</span><b>Kamera A</b></div></div>
+          <div class="inrow"><b>Giriş 2</b><div class="hm" aria-hidden="true"><i></i><i></i><i></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i></div><span class="ar">→</span><div class="sel"><span>Kişi</span><b>Deniz</b></div><span class="ar">←</span><div class="sel"><span>Yakın</span><b>Kamera B</b></div></div>
+          <div class="inrow"><b>Giriş 3–4</b><div class="hm" aria-hidden="true"><i></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i></div><span class="ar">→</span><div class="sel"><span>Kaynak</span><b>Jingle (stereo)</b></div><span class="ar"></span><span style="color:#9a9ca3;font-size:12px">Kamera yok</span></div>
+          <div class="inrow off"><b>Giriş 5</b><div class="hm" aria-hidden="true"><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i><i class="o"></i></div><span class="ar">→</span><div class="sel"><span>Kişi</span><b>Atanmadı</b></div><span class="ar"></span><span></span></div>
+          <div class="toast" style="grid-template-columns:minmax(0,1fr) auto"><span><b>Eşleme önerisi</b><br><span style="color:#9a9ca3">Senkron testinde Deniz konuşurken en yüksek seviye Giriş 2'deydi. Eşleme doğru görünüyor.</span></span><span class="chip g">Doğrulandı</span></div>
+          <h4 style="margin-top:6px">Dinleme</h4>
+          <div class="kv"><span>Kulaklıklar</span><span>Ses kartının doğrudan dinlemesi (gecikmesiz)</span><span>Uygulamadan</span><span>Sadece uzak konuklar + jingle</span></div>
+        </div>
+        <div class="col">
+          <h4>Kameralar ve gecikme kalibrasyonu</h4>
+          <div class="cams">
+            <div class="tile"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgA)"/><use href="#person"/></svg><div class="tl"><span class="chip b">A · yakın</span></div><div class="bl"><span class="nm">Sen</span></div><div class="br"><span class="chip g">+2 kare</span></div></div>
+            <div class="tile"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgB)"/><use href="#person"/></svg><div class="tl"><span class="chip y">B · yakın</span></div><div class="bl"><span class="nm">Deniz</span></div><div class="br"><span class="chip g">+3 kare</span></div></div>
+            <div class="tile"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgC)"/><use href="#person" x="-25%"/><use href="#person" x="25%"/></svg><div class="tl"><span class="chip">C · genel</span></div><div class="bl"><span class="nm">iPhone 15 Pro</span></div><div class="br"><span class="chip g">+1 kare</span></div></div>
+            <div class="tile" style="display:grid;place-content:center;text-align:center;gap:6px;color:#9a9ca3;background:#202226"><b style="color:#e9e9eb">Kamera ekle</b><span>HDMI kartı, USB veya iPhone</span></div>
+          </div>
+          <div class="kv" style="margin-top:4px">
+            <span>Kamera A</span><span>Sony ZV-E10 → Cam Link #1 · 3840×2160 · 29,97 fps</span>
+            <span>Kamera B</span><span>Sony ZV-E10 → Cam Link #2 · 3840×2160 · 29,97 fps</span>
+            <span>Kamera C</span><span>Continuity Camera · 3840×2160 · 30 fps <b style="color:#f4bd5b">(dışa aktarımda uyarlanır)</b></span>
+          </div>
+          <div class="cta"><button class="btn p" type="button">Senkron testi: el çırp</button></div>
+        </div>
+      </div>
+      <div class="foot">
+        <span class="chip g">USB: kartlar ayrı denetleyicilerde</span>
+        <span class="chip g">Encode yükü %64 (3 × 4K30 HEVC)</span>
+        <span class="chip g">Disk ~4 sa 20 dk (saatte ~45 GB)</span>
+        <span class="chip y">Kamera A: 30 dk otomatik kapanma açık</span>
+        <span class="sp"></span><button class="btn" type="button">Şablon olarak kaydet</button>
+      </div>
+    </div>
+    </div></div>
+    <ul class="anno grid2" style="margin-top:18px">
+      <li><span class="pin">1</span><span><b>Eşleme tek satırda okunur:</b> giriş → kişi ← kamera. Bir kişiye birden fazla giriş atanabilir (örneğin yedek yaka mikrofonu).</span></li>
+      <li><span class="pin">2</span><span><b>Senkron testi iki şeyi birden ölçer.</b> Tek el çırpmasıyla her kameranın HDMI gecikmesi ve her girişin doğru kişiye bağlı olup olmadığı belirlenir.</span></li>
+      <li><span class="pin">3</span><span><b>Donanım kontrolleri kayıttan önce yapılır.</b> USB bant genişliği, encode yükü ve disk süresi ölçülür. Kayıtta sürpriz olmaz.</span></li>
+      <li><span class="pin">4</span><span><b>Kamera ayar uyarıları.</b> Otomatik kapanma, kare hızı farkı ve temiz HDMI çıkışı eksikliği kurulum ekranında söylenir.</span></li>
+    </ul>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap grid2">
+    <figure class="dg scroll">
+      <svg viewBox="0 0 860 290" role="img" aria-label="Düğüm modeli: stüdyo Mac'inin ses girişleri ve kameraları kişilere eşlenir, uzak Mac ayrı bir düğümdür">
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="10" y="24" width="160" height="180" rx="10"/>
+          <rect x="10" y="226" width="160" height="44" rx="10" stroke-dasharray="5 4"/>
+          <rect x="290" y="24" width="200" height="30" rx="7"/>
+          <rect x="290" y="62" width="200" height="30" rx="7"/>
+          <rect x="290" y="100" width="200" height="30" rx="7" stroke="#6d95ff"/>
+          <rect x="290" y="138" width="200" height="30" rx="7" stroke="#6d95ff"/>
+          <rect x="290" y="176" width="200" height="30" rx="7" stroke="#6d95ff"/>
+          <rect x="290" y="233" width="200" height="30" rx="7" stroke-dasharray="5 4"/>
+          <rect x="640" y="40" width="200" height="40" rx="20" stroke-width="2"/>
+          <rect x="640" y="112" width="200" height="40" rx="20" stroke-width="2"/>
+          <rect x="640" y="172" width="200" height="40" rx="20"/>
+          <rect x="640" y="228" width="200" height="40" rx="20" stroke-width="2" stroke-dasharray="5 4"/>
+        </g>
+        <g fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="1.2">
+          <path d="M170 114C230 114 230 39 290 39M170 114C230 114 230 77 290 77M170 114C230 114 230 115 290 115M170 114C230 114 230 153 290 153M170 114C230 114 230 191 290 191M170 248H290"/>
+        </g>
+        <g fill="none" stroke="currentColor" stroke-width="1.4">
+          <path d="M490 39C565 39 565 60 640 60M490 115C565 115 565 60 640 60"/>
+          <path d="M490 77C565 77 565 132 640 132M490 153C565 153 565 132 640 132"/>
+          <path d="M490 191H640"/>
+          <path d="M490 248H640"/>
+        </g>
+        <g>
+          <text x="90" y="16" text-anchor="middle" class="ph">Düğüm</text>
+          <text x="390" y="16" text-anchor="middle" class="ph">Kaynak</text>
+          <text x="740" y="30" text-anchor="middle" class="ph">Kişi / rol</text>
+          <text x="90" y="110" text-anchor="middle" class="hd">Stüdyo Mac'i</text>
+          <text x="90" y="130" text-anchor="middle">tek saat (ses kartı)</text>
+          <text x="90" y="253" text-anchor="middle" class="hd">Mert'in Mac'i</text>
+          <text x="390" y="44" text-anchor="middle">Giriş 1 · ses</text>
+          <text x="390" y="82" text-anchor="middle">Giriş 2 · ses</text>
+          <text x="390" y="120" text-anchor="middle">Kamera A · yakın</text>
+          <text x="390" y="158" text-anchor="middle">Kamera B · yakın</text>
+          <text x="390" y="196" text-anchor="middle">Kamera C · genel</text>
+          <text x="390" y="253" text-anchor="middle">Mikrofon + kamera</text>
+          <text x="740" y="65" text-anchor="middle" class="hd">Sen</text>
+          <text x="740" y="137" text-anchor="middle" class="hd">Deniz</text>
+          <text x="740" y="197" text-anchor="middle">Herkes (genel plan)</text>
+          <text x="740" y="253" text-anchor="middle" class="hd">Mert (uzak)</text>
+        </g>
+      </svg>
+      <figcaption class="cap">Uzaktan akıştaki "kişi = cihaz" varsayımı yerine düğüm → kaynak → kişi modeli. Aynı model sadece oda, sadece uzak ve karma oturumu taşır. Kesik çizgiler uzak düğümü gösterir.</figcaption>
+    </figure>
+    <div>
+      <h3>Ses: tek saat, sızma riski</h3>
+      <p>Her giriş ayrı bir WAV izi olur. Cihazlar arası drift olmadığı için ses hizalaması gerekmez. Asıl sorun sızmadır: her mikrofon diğer kişiyi de duyar. Yankı engelleme (AEC) bunu çözmez. ISO izler ham kalır, sızma azaltma (auto-mixer, gain sharing) yalnızca canlı karışımda ve mixdown'da uygulanır. Kurulum ekranı dinamik ve yakın mikrofon önerir.</p>
+      <h3 style="margin-top:16px">Video: kameralar saate kilitlenemez</h3>
+      <p>Kameralar ses kartının saatine kilitlenemez (genlock yok). Her karenin zaman damgası ses kartıyla aynı monotonik saate çevrilir. Senkron testiyle ölçülen HDMI gecikmesi düşülür. Kameranın HDMI üzerinden gelen kendi sesi de kaydedilir. Bu ses hem hizalamayı doğrular hem de ses kartı koparsa yedek iz olur.</p>
+      <h3 style="margin-top:16px">Video izni ve genel plan</h3>
+      <p>Odadaki biri görüntü kaydına izin vermezse yakın kamerası kaydedilmez. Ama genel plan onu da çeker. Kurulum ekranı bu çakışmayı uyarır: "Deniz görüntü kaydına izin vermedi, Kamera C onu da çekiyor." Seçenekler: genel planı kaydetmemek, kadrajı değiştirmek ya da yalnızca sesli bölümler için genel planı kapatmak.</p>
+      <h3 style="margin-top:16px">Karma oturum</h3>
+      <p>Uzak konuk için oda tek bir düğümdür. Konuğa giden dönüş karışımında (mix-minus) odadaki tüm mikrofonlar olur, konuğun kendi sesi olmaz. Odadaki kişiler uzak konuğu ses kartının kulaklık çıkışından duyar.</p>
+    </div>
+  </div>
+</section>
+<section class="band stage">
+  <div class="wrap">
+    <div class="scroll"><div style="min-width:940px">
+    <div class="win" role="img" aria-label="Çok kameralı host görünümü: büyük program monitörü, dört kaynak karosu ve son iki dakikanın otomatik kamera geçiş zaman çizgisi">
+      <div class="tb"><div class="dots"><i></i><i></i><i></i></div><div class="t">Bölüm 43 · oda + 1 uzak konuk</div><span class="chip b">Host</span></div>
+      <div class="tool">
+        <button class="rec" type="button"><span class="sq"></span>Durdurmak için basılı tut</button>
+        <span class="clock">00:18:52</span>
+        <span class="chip r"><span class="led recdot"></span>Kayıtta 3/3 kişi · 7 kaynak</span>
+        <span class="sp"></span>
+        <button class="btn on" type="button">Geçiş: otomatik</button>
+        <button class="btn" type="button">Manuel  1–4</button>
+        <button class="btn" type="button">İşaret ekle  ⌘M</button>
+      </div>
+      <div class="mc">
+        <div class="tile pgm"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgB)"/><use href="#person"/></svg><div class="tl"><span class="chip r"><span class="led"></span>Program</span></div><div class="tr"><span class="chip">Otomatik: Deniz konuşuyor 0:07</span></div><div class="bl"><span class="nm">Kamera B · Deniz yakın</span></div></div>
+        <div class="srcs">
+          <div class="tile"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgA)"/><use href="#person"/></svg><div class="tl"><span class="key">1</span></div><div class="bl"><span class="nm">A · Sen</span></div></div>
+          <div class="tile pgm"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgB)"/><use href="#person"/></svg><div class="tl"><span class="key">2</span></div><div class="bl"><span class="nm">B · Deniz</span></div></div>
+          <div class="tile pvw"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgC)"/><use href="#person" x="-25%"/><use href="#person" x="25%"/></svg><div class="tl"><span class="key">3</span></div><div class="bl"><span class="nm">C · Genel</span></div><div class="br"><span class="chip g">Sıradaki</span></div></div>
+          <div class="tile"><svg aria-hidden="true"><rect width="100%" height="100%" fill="url(#bgA)"/><use href="#person"/></svg><div class="tl"><span class="key">4</span></div><div class="bl"><span class="nm">Mert · uzak</span></div><div class="br"><span class="chip y">Canlı · kaydedilmiyor</span></div></div>
+        </div>
+      </div>
+      <div class="tlw">
+        <div class="tline" aria-hidden="true"><span class="cC" style="width:9%">C</span><span class="cA" style="width:17%">A · Sen</span><span class="cB" style="width:11%">B</span><span class="cC" style="width:6%">C</span><span class="cM" style="width:14%">Mert</span><span class="cA" style="width:13%">A · Sen</span><span class="cC" style="width:8%">C</span><span class="cB" style="width:22%">B · Deniz</span></div>
+        <div class="tticks"><span>−2:00</span><span>−1:30</span><span>−1:00</span><span>−0:30</span><span>şimdi</span></div>
+        <div class="lg"><span><i class="cA"></i>Kamera A</span><span><i class="cB"></i>Kamera B</span><span><i class="cC"></i>Genel plan</span><span><i class="cM"></i>Uzak konuk</span><span>Kararlar kurgu listesine yazılır, ISO'lar ayrı kalır.</span></div>
+      </div>
+    </div>
+    </div></div>
+  </div>
+</section>
+<section class="band">
+  <div class="wrap grid2">
+    <div>
+      <h2>Otomatik geçiş kuralları</h2>
+      <p>Her giriş bir kişiye, her kişi bir yakın kameraya bağlı olduğu için ses aktivitesinden plan seçilir. Geçiş kararları kayda gömülmez. Kurgu listesi olarak (FCPXML multicam, EDL) dışa aktarılır. Montajcı otomatik ön kurgudan başlar, her kesimi değiştirebilir.</p>
+      <p>Eşikler sabit değildir. Program karosundaki ayar panelinde "sakin" ve "dinamik" ön ayarları ile her eşik ayrı ayrı değiştirilebilir. Tablodaki değerler "sakin" ön ayarıdır ve gerçek kayıtlarla ayarlanmalıdır.</p>
+      <p>Program videosu varsayılan olarak kaydedilmez. Encode yük testi izin veriyorsa 1080p program proxy'si önerilir, kayıttan hemen sonra klip çıkarmak için kullanılır.</p>
+      <p class="mut small">Uzaktan bağlanan konuğun karosu program çıktısına da girebilir. Canlı karo düşük kalitededir, dışa aktarımda yerine 4K ISO dosyası konur.</p>
+    </div>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Durum</th><th>Plan</th><th>Kural</th></tr></thead>
+        <tbody>
+          <tr><td>Tek kişi konuşuyor</td><td>O kişinin yakın kamerası</td><td>En az 0,8 sn konuşma sonrası geçilir</td></tr>
+          <tr><td>İki kişi aynı anda</td><td>Genel plan</td><td>Çakışma 1 sn'yi geçerse</td></tr>
+          <tr><td>Sessizlik</td><td>Genel plan</td><td>2 sn sessizlik sonrası</td></tr>
+          <tr><td>Kısa onay sesleri</td><td>Plan değişmez</td><td>"Hı hı", gülme: 0,8 sn altı yok sayılır</td></tr>
+          <tr><td>Aynı planda uzun süre</td><td>Genel plana kısa kesme</td><td>40 sn sonra 3 sn genel plan (varsayılan kapalı)</td></tr>
+          <tr><td>Uzak konuk konuşuyor</td><td>Uzak karo veya yan yana</td><td>Aynı süre kuralları</td></tr>
+          <tr><td>Her plan için</td><td>—</td><td>En kısa plan 2,5 sn</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ KONTROLLER ============ -->
+<section class="band" id="kontroller">
+  <div class="wrap">
+    <h2>Kontrol semantiği: her düğme neyi değiştirir</h2>
+    <p>En sık karışıklık "sustur" kelimesinden çıkar. Her kontrolün canlıya ve kayda etkisi ayrı tanımlıdır. Tüm komutlar zaman damgasıyla olay günlüğüne yazılır, birleştirmede bu günlük uygulanır.</p>
+    <div class="scroll" style="margin-top:14px">
+      <table class="stack">
+        <thead><tr><th>Eylem</th><th>Kim</th><th>Canlıya etkisi</th><th>Kayda etkisi</th><th>Konuk ne görür</th><th>Geri alma</th></tr></thead>
+        <tbody id="ctl"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<!-- ============ AKIŞ ============ -->
+<section class="band" id="akis">
+  <div class="wrap">
+    <h2>Oturum akışı: davetten birleştirmeye</h2>
+    <p>Sinyal sunucusu yalnızca tanıştırır ve komut taşır. Medya mümkünse doğrudan P2P akar, değilse TURN üzerinden. Kesik çizgiler sürekli akan veriyi gösterir.</p>
+    <h3 style="margin-top:18px">Konuğun yolculuğu, kayıt gününden önce</h3>
+    <ol class="pipe">
+      <li><b>Davet linki</b>Linkte tarih, video politikası, kim saklar ve silme kuralı yazar.<br><span class="k">Program şablonundan gelir</span></li>
+      <li><b>Kurulum</b>Linkten Podcasto indirilir. İlk açılışta izinler tek tek ve gerekçesiyle istenir.</li>
+      <li><b>Deneme bağlantısı</b>Kayıt gününden önce istenen zamanda: cihaz testi, ağ ölçümü, kalite önerisi.<br><span class="k">Sonuç host'a gider</span></li>
+      <li><b>Kayıt günü</b>Sürüm kontrolü, green room, onay makbuzu, host kabulü.</li>
+    </ol>
+    <figure class="dg scroll" style="margin-top:14px">
+      <svg id="seq" role="img" aria-label="Host, sinyal sunucusu ve konuk arasındaki mesaj sırası: davet, green room, canlı bağlantı, saat senkronu, kayıt başlatma, parça aktarımı, komutlar, durdurma, manifest ve birleştirme"></svg>
+      <figcaption class="cap">Kayıt başlangıcı bir zaman damgasıyla (t0) planlanır. Her cihaz kendi saatinde t0'ı bekler. Ağ gecikmesi başlangıç anını etkilemez.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" id="durum">
+  <div class="wrap">
+    <h2>Bir konuğun kaydı hangi durumlardan geçer</h2>
+    <p>Host ekranındaki her rozet bu durumlardan birine karşılık gelir. Önemli olan: <b>bağlantı kopması ve çökme kaydı bitirmez</b>, sadece başka bir duruma taşır.</p>
+    <figure class="dg scroll" style="margin-top:14px">
+      <svg viewBox="0 0 990 350" role="img" aria-label="Konuk kayıt durum makinesi: Hazır, Geri sayım, Kaydediyor, Durduruldu, Aktarılıyor ana yol; Çıkar / kayıt dışı, Çevrimdışı kayıt ve Kurtarma yan durumlar; Doğrulandı ve Birleştirildi son durumlar">
+        <defs><marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+        <g fill="none" stroke="currentColor" stroke-width="1.5">
+          <rect x="20" y="30" width="150" height="44" rx="8"/>
+          <rect x="195" y="30" width="150" height="44" rx="8"/>
+          <rect x="370" y="30" width="150" height="44" rx="8" stroke="#e5262b" stroke-width="2.5"/>
+          <rect x="585" y="30" width="150" height="44" rx="8"/>
+          <rect x="780" y="30" width="150" height="44" rx="8"/>
+          <rect x="195" y="160" width="150" height="44" rx="8" stroke-dasharray="5 4"/>
+          <rect x="370" y="160" width="150" height="44" rx="8" stroke-dasharray="5 4"/>
+          <rect x="585" y="160" width="150" height="44" rx="8" stroke-dasharray="5 4"/>
+          <rect x="780" y="160" width="150" height="44" rx="8"/>
+          <rect x="780" y="285" width="150" height="44" rx="8" stroke-width="2.5"/>
+        </g>
+        <g fill="none" stroke="currentColor" stroke-width="1.4">
+          <line x1="170" y1="52" x2="193" y2="52" marker-end="url(#ar)"/>
+          <line x1="345" y1="52" x2="368" y2="52" marker-end="url(#ar)"/>
+          <line x1="520" y1="52" x2="583" y2="52" marker-end="url(#ar)"/>
+          <line x1="735" y1="52" x2="778" y2="52" marker-end="url(#ar)"/>
+          <line x1="400" y1="76" x2="300" y2="158" marker-start="url(#ar)" marker-end="url(#ar)"/>
+          <line x1="445" y1="76" x2="445" y2="158" marker-start="url(#ar)" marker-end="url(#ar)"/>
+          <line x1="510" y1="76" x2="620" y2="158" marker-end="url(#ar)"/>
+          <line x1="690" y1="158" x2="690" y2="76" marker-end="url(#ar)"/>
+          <line x1="855" y1="76" x2="855" y2="158" marker-end="url(#ar)"/>
+          <line x1="855" y1="204" x2="855" y2="283" marker-end="url(#ar)"/>
+          <polyline points="930,62 962,62 962,307 932,307" marker-end="url(#ar)" stroke-dasharray="5 4"/>
+        </g>
+        <g>
+          <text x="95" y="57" text-anchor="middle" class="hd">Hazır</text>
+          <text x="270" y="57" text-anchor="middle" class="hd">Geri sayım</text>
+          <text x="445" y="57" text-anchor="middle" class="hd">Kaydediyor</text>
+          <text x="660" y="57" text-anchor="middle" class="hd">Durduruldu</text>
+          <text x="855" y="57" text-anchor="middle" class="hd">Aktarılıyor</text>
+          <text x="270" y="187" text-anchor="middle" class="hd">Çıkar / kayıt dışı</text>
+          <text x="445" y="187" text-anchor="middle" class="hd">Çevrimdışı kayıt</text>
+          <text x="660" y="187" text-anchor="middle" class="hd">Kurtarma</text>
+          <text x="855" y="187" text-anchor="middle" class="hd">Doğrulandı</text>
+          <text x="855" y="312" text-anchor="middle" class="hd">Birleştirildi</text>
+          <text x="270" y="20" text-anchor="middle">start(t0)</text>
+          <text x="345" y="20" text-anchor="start">t0 geldi</text>
+          <text x="552" y="44" text-anchor="middle">stop(t1)</text>
+          <text x="757" y="44" text-anchor="middle">manifest</text>
+          <text x="318" y="112" text-anchor="end">rec.mute / unmute</text>
+          <text x="452" y="132" text-anchor="start">kopma /</text>
+          <text x="452" y="148" text-anchor="start">yeniden bağlanma</text>
+          <text x="578" y="104" text-anchor="start">çökme</text>
+          <text x="698" y="124" text-anchor="start">onarıldı</text>
+          <text x="862" y="112" text-anchor="start">hash'ler tamam</text>
+          <text x="862" y="248" text-anchor="start">hizala + birleştir</text>
+          <text x="20" y="240" text-anchor="start">Kesik kenar: yan durum, kayıt sürer.</text>
+          <text x="20" y="262" text-anchor="start">Aktarım ağ yokken duraklar, kaldığı yerden sürer.</text>
+          <text x="972" y="190" text-anchor="middle" transform="rotate(90 972 190)">konuk dönmedi: canlı kopya</text>
+        </g>
+      </svg>
+      <figcaption class="cap">"Çıkar / kayıt dışı", "Çevrimdışı kayıt" ve "Kurtarma" kaydın devam ettiği yan durumlardır. Gerçek kayıt dışında dosyaya sessizlik yazılır, zaman çizgisi bozulmaz. Yalnızca stop(t1) veya disk tamamen dolduğunda kayıt biter.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" id="birlestirme">
+  <div class="wrap">
+    <h2>Birleştirme hattı: dosyalar nasıl tek projeye dönüşür</h2>
+    <p>Her adım bir öncekinin çıktısını doğrular. Bir adım başarısız olursa bir yedeğe düşer, hat durmaz. Sonuçta host'a hangi yedeğin kullanıldığı söylenir.</p>
+    <ol class="pipe" id="pipe"></ol>
+  </div>
+</section>
+
+<!-- ============ EDGE ============ -->
+<section class="band" id="edge">
+  <div class="wrap">
+    <h2>Uç durumlar: ne olur, nasıl yakalanır, kullanıcı ne görür</h2>
+    <p>"Kritik" veri kaybı riski taşır ve ilk sürümden önce çözülmelidir. "Yüksek" oturumu bozar ama veri kaybettirmez. "Orta" kaliteyi ya da konforu etkiler.</p>
+    <div class="filters" id="flt" role="group" aria-label="Kategori filtresi"></div>
+    <p class="count" id="cnt" aria-live="polite"></p>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Durum</th><th>Risk</th><th>Nasıl tespit edilir</th><th>Sistem ne yapar</th><th>Kullanıcı ne görür</th></tr></thead>
+        <tbody id="ec"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="kurul">
+  <div class="wrap">
+    <h2>Podcaster kurulu: kullanılabilirlik ve işlevsellik incelemesi</h2>
+    <p>Altı kurgusal podcaster dokümanı kendi iş akışlarına göre inceledi. Ortak sonuç: <b>temel mimari doğru</b> (yerel kayıt, ayrı ISO'lar, kurgu listesi olarak geçiş, ayrı video izni). Ama <b>konuğa verilen sözler, teslim paketi ve dosyaların nereye gittiği</b> eksik ya da yanlıştı. 7 zorunlu değişikliğin hepsi bu sürüme işlendi.</p>
+    <div class="pz">
+      <div><b>Selin · röportaj sunucusu</b>Her hafta uzak konuk, teknik değil.<q>Konuk kurulumda takılırsa ve ilk 20 dakika destekle geçerse kullanmam.</q></div>
+      <div><b>Kaan · video podcaster</b>3 kameralı stüdyo, YouTube.<q>Teslim süresi uzarsa ve 3×4K'yı baştan kesmem gerekirse kullanmam.</q></div>
+      <div><b>Burak · ses mühendisi</b>Başkalarının programlarını kurguluyor.<q>Kayıt dışı aralıklar dosyaya sessizce uygulanıyorsa ve geri alamıyorsam kullanmam.</q></div>
+      <div><b>Leyla · gazeteci</b>Hassas kaynaklar, anlatı podcast'i.<q>Kaynağa "kayıt dışı" dediğim anda sesi bir diskte duruyorsa kullanamam.</q></div>
+      <div><b>Ozan · ağ yapımcısı</b>Birkaç program, değişen ekipler.<q>Sunucu her değiştiğinde baştan kurmam gerekiyorsa bu araç ölçeklenmez.</q></div>
+      <div><b>Ece · yeni başlayan</b>MacBook Air, USB mikrofon, AirPods.<q>İlk kayıtta disk dolarsa ya da fan sesi kayda girerse bırakırım.</q></div>
+    </div>
+    <h3 style="margin-top:28px">Tartışmalar ve kararlar</h3>
+    <div class="deb">
+      <div><div><h3>"Kayıt dışı" ham sesi saklamalı mı?</h3>Burak: yanlış basılan bir düğme röportajı bozmamalı. Leyla: "kullanılmayacak" deyip ham sesi saklamak güveni yıkar.</div><div><b>Karar:</b> iki kontrol. "Kurgudan çıkar" sesi saklar ve bunu söyler. "Kayıt dışı" onay ister, tüm cihazlarda yazmayı durdurur ve geri alınamaz.</div></div>
+      <div><div><h3>Konuk uygulama mı kurmalı, tarayıcı mı?</h3>Selin ve Ece: kurulum bir engel. Burak ve Kaan: yerel 24-bit ses ve 4K tarayıcıda güvenilir değil.</div><div><b>Karar (ürün sahibi):</b> katılım yalnızca uygulama üzerinden. Tarayıcıdan katılım olmayacak. Kurulum engeli davet linkinden kurulum ve kayıt öncesi deneme bağlantısıyla azaltılır.</div></div>
+      <div><div><h3>Program videosu varsayılan mı?</h3>Kaan: hızlı klip için şart. Ece ve Burak: dördüncü 4K encode zayıf Mac'te kare kaybı demek.</div><div><b>Karar:</b> varsayılan kapalı. Yük izin verirse 1080p program proxy'si önerilir.</div></div>
+      <div><div><h3>Dosyalar bulut üzerinden mi?</h3>Ozan: host Mac'i kapanınca aktarım duruyor. Leyla: kaynağın sesi üçüncü taraf sunucuda durmamalı.</div><div><b>Karar:</b> varsayılan doğrudan host. Program bazında uçtan uca şifreli ara depo seçilebilir ve davette yazar.</div></div>
+      <div><div><h3>Silme kararı kimde?</h3>Leyla: "gizlilik konuktadır" deyip kararı host'a vermek çelişki. Ozan: yayın sorumluluğu host'ta.</div><div><b>Karar:</b> video için konuğun kararı bağlayıcı. Ses için host karar verir, kural davette önceden yazar ve sonuç konuğa bildirilir.</div></div>
+    </div>
+    <h3 style="margin-top:28px">Değişiklik listesi</h3>
+    <div class="scroll" style="margin-top:8px">
+      <table class="stack">
+        <thead><tr><th>Öncelik</th><th>Değişiklik</th><th>Etkilenen bölüm</th><th>Kim istedi</th><th>Durum</th></tr></thead>
+        <tbody id="chg"></tbody>
+      </table>
+    </div>
+    <div class="kc">
+      <div><h3>Olduğu gibi kalsın</h3><ul>
+        <li>"Kayıt asla ağa bağlı değildir", tally sayacı, kopan konuğun görünür kalması</li>
+        <li>"Ses önce gelir": disk dolarken ve aktarımda</li>
+        <li>Ayrı ses/görüntü izni, "hiç oluşturulmaz" test kapısı, genel plan çakışma uyarısı</li>
+        <li>Monitörün kayda dokunmaması, ham ve kanal başına kayıt</li>
+        <li>Geçişlerin kurgu listesi olarak dışa aktarılması, ayrı ISO'lar</li>
+        <li>Güven dereceli hizalama, monotonik saat, uyku engelleme, çökme kurtarma</li>
+      </ul></div>
+      <div><h3>Kesildi veya sadeleşti</h3><ul>
+        <li>Jingle şeridi gelişmiş görünüme taşındı (Kaan karşı, azınlık görüşü)</li>
+        <li>Kamera içi kayıt modu P2'ye ertelendi</li>
+        <li>"40 sn'de genel plana kes" kuralı varsayılan kapalı</li>
+        <li>Monitör şeridindeki LUFS etiketi kaldırıldı</li>
+        <li>4'ten fazla konuk için sayfalı karolar v1'de yok</li>
+      </ul></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="sorular">
+  <div class="wrap">
+    <h2>Açık sorular: kurulun kararları</h2>
+    <div class="qs">
+      <div><h3>Konuk kendini susturursa yerel kayıt durur mu?</h3><p class="small"><b>Evet.</b> Sessizlik yazılır. Karşılığında "Sessizdesin" uyarısı eklendi.</p></div>
+      <div><h3>Host kamerayı kapatınca 4K kayıt durur mu?</h3><p class="small"><b>Evet.</b> Ses sürer. Konuğa "Host kameranı kapattı, görüntün kaydedilmiyor" denir. "Canlıda kapalı, kayıtta açık" seçeneği gizlilik ilkesiyle çeliştiği için reddedildi.</p></div>
+      <div><h3>Odadan çıkarılan konuğun dosyaları?</h3><p class="small"><b>Host karar verir</b> (tut / at). Karar konuğa bildirilir, kural davette önceden yazılır.</p></div>
+      <div><h3>Video izni geri çekilince önceki kısım?</h3><p class="small"><b>Varsayılan sil.</b> Konuğun kararı bağlayıcıdır. Genel plan da aynı kurala uyar.</p></div>
+      <div><h3>Otomatik geçiş program videosu kaydeder mi?</h3><p class="small"><b>Varsayılan hayır.</b> Önizleme ve kurgu listesi her zaman. Yük izin verirse 1080p program proxy'si seçenek olarak sunulur, 4K program kaydı yok.</p></div>
+      <div><h3>Kameralar kendi kartına mı kaydeder?</h3><p class="small"><b>Varsayılan Mac'te kayıt.</b> Kamera içi kayıt P2'ye ertelendi.</p></div>
+      <div><h3>En fazla kaç konuk?</h3><p class="small"><b>v1'de 4.</b> Host yük testi daha azını gösteriyorsa o sınır uygulanır. Sayfalı karolar P2.</p></div>
+      <div><h3>Tarayıcıdan katılım olacak mı?</h3><p class="small"><b>Hayır.</b> Ürün sahibinin kararı: konuklar yalnızca Podcasto uygulamasıyla katılır. Kurulum engeli davet linkinden kurulum ve deneme bağlantısıyla azaltılır.</p></div>
+    </div>
+  </div>
+</section>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+
+const ctl=[
+ ["Sustur (canlı)","Host","Diğerleri o kişiyi duymaz","Yok, yerel kayıt sürer","\"Host seni canlıda susturdu\" rozeti","Host açamaz, açmasını ister"],
+ ["Kendini sustur","Konuk / host kendisi","Duyulmaz","Sessizlik yazılır (gizlilik)","Kırmızı mikrofon düğmesi","Kişi kendisi açar"],
+ ["Kurgudan çıkar","Host veya yapımcı","Yok, konuşma duyulur","Aralık işaretlenir, ham ses saklanır","\"Bu bölüm kurguda çıkarılacak, kayıt sürüyor\"","Montajda işaret kaldırılabilir"],
+ ["Kayıt dışı","Host veya yapımcı (onaylı)","Yok, konuşma duyulur","Tüm cihazlarda yazma durur, sessizlik yazılır","\"Şu an hiçbir cihaz kaydetmiyor\"","Geri alınamaz, söylenen kaydedilmemiştir"],
+ ["Kamerayı kapat","Host veya konuk","Görüntü durur","Video kaydı duraklar, ses sürer","Kamera kapalı rozeti","Host açamaz, ister"],
+ ["Talkback","Host (basılı tut)","Sadece hedef konuk duyar","Host'un ve hedef konuğun izi o aralıkta kurgudan çıkar","\"Host sana özel konuşuyor, bu kısım kurguda çıkarılacak\"","Bırakınca biter"],
+ ["Solo / fader","Host","Sadece host'un monitörü","Yok","Hiçbir şey","Her zaman"],
+ ["İşaret ekle","Host (⌘M)","Yok","Zaman koduna işaret, montaja aktarılır","Hiçbir şey","Listeden silinir"],
+ ["Görüntümü kaydetme","Konuk (green room ya da kayıt sırasında)","Yok, görüntü canlıda sürer","Video yazıcısı hiç açılmaz. Host'taki canlı kopya bu kişi için sadece ses. Program videosuna ve kurgu listesine girmez.","\"Görüntün kaydedilmiyor\" rozeti","Konuk istediği an değiştirir, host'a bildirilir"],
+ ["Yapımcı koltuğu","Mikrofonda olmayan operatör","Yok","İşaret, çıkar, kayıt dışı ve konuk kabul yetkisi. Kendisi kaydedilmez","Konuk listesinde \"Yapımcı\" rozeti","Host yetkiyi geri alır"],
+ ["Odadan çıkar","Host","Bağlantı kesilir","Konuğun kaydı t anında durur, aktarım sürer","\"Oturumdan çıkarıldın, dosyaların aktarılıyor\"","Yeniden davet"]
+];
+document.getElementById('ctl').innerHTML=ctl.map(r=>'<tr>'+r.map(c=>'<td>'+esc(c)+'</td>').join('')+'</tr>').join('');
+
+/* kurul değişiklikleri */
+const chg=[
+ ["p0","\"Kayıt dışı\" ikiye ayrıldı: \"Kurgudan çıkar\" ve gerçek \"Kayıt dışı\". Konuğa doğru metin","Kontrol semantiği, host, konuk","Leyla, Burak, Selin",1],
+ ["p0","Kırmızı yalnızca \"kayıtta\". Çıkar turkuaz, sustur amber","Host stüdyosu","Selin, Burak",1],
+ ["p0","Talkback'te konuğun izi de kurgudan çıkar. Odada sızma uyarısı","Kontrol semantiği","Leyla, Burak",1],
+ ["p0","Aktarım hedefi tanımlandı: host çevrimdışıyken, relay, disk hesabı","Aktarım, uç durumlar","Ozan, Leyla",1],
+ ["p0","Diskte şifreleme, iletim güvenliği, onay makbuzu","Green room, uç durumlar","Leyla, Ozan",1],
+ ["p0","Olay günlüğü sadece işaret. Canlı kopya ayrı yedek izde","Birleştirme hattı","Burak",1],
+ ["p0","Kalite ön ayarı (4K / 1080p / sadece ses), ölçüme göre öneri","Green room","Ece, Selin",1],
+ ["p1","Kaydı durdurmak için basılı tutma","Host stüdyosu","Selin, Ece",1],
+ ["p1","Basit ve gelişmiş görünüm","Host stüdyosu","Selin, Ece",1],
+ ["p1","Konuğun kurulum yolculuğu ve deneme bağlantısı","Oturum akışı","Selin, Ozan",1],
+ ["p1","Program şablonları: davet ve izin metni, video politikası, roller","Stüdyo düzeni modeli","Ozan",0],
+ ["p1","Yapımcı koltuğu","Kontrol semantiği","Ozan, Kaan",1],
+ ["p1","Teslim paketi: eşit uzunlukta izler, adlandırma, LUFS/true-peak, Premiere/Resolve XML","Birleştirme hattı","Burak, Kaan",1],
+ ["p1","Otomatik geçiş ayar paneli ve ön ayarlar","Oda kurulumu","Kaan",1],
+ ["p1","Bluetooth uyarısı düzeltildi, AirPods yönlendirmesi","Uç durumlar","Ece",1],
+ ["p1","Host Mac'i yük testi","Uç durumlar","Ece",1],
+ ["p1","Terim birliği: tally kişi + kaynak sayar","Tüm ekranlar","Selin, Ece, Kaan",1],
+ ["p1","\"Sessizdesin\" uyarısı","Konuk ekranı","Burak, Selin",1],
+ ["p2","İşaretlerden klip dışa aktarımı, AAF","Aktarım","Kaan, Burak",0],
+ ["p2","Takma adla katılım, meta veride gerçek ad yok","Green room","Leyla",0]
+];
+document.getElementById('chg').innerHTML=chg.map(c=>'<tr><td><span class="pr '+c[0]+'">'+c[0].toUpperCase()+'</span></td><td>'+esc(c[1])+'</td><td>'+esc(c[2])+'</td><td>'+esc(c[3])+'</td><td>'+(c[4]?'<span class="st2 d">Dokümana işlendi</span>':'<span class="st2 r">Yol haritasında</span>')+'</td></tr>').join('');
+
+/* sıralı akış diyagramı */
+const L={H:150,R:480,K:810};
+const steps=[
+ ["ph","Hazırlık"],
+ ["H","R","oturum oluştur: oda + davet token'ı"],
+ ["K","R","davet linki: token ve sürüm kontrolü"],
+ ["R","H","konuk green room'da"],
+ ["K","K","izin, cihaz testi, disk, onay"],
+ ["H","K","kabul et: stüdyoya al"],
+ ["H","K","WebRTC canlı bağlantı (P2P ya da TURN)","b"],
+ ["ph","Kayıt"],
+ ["H","K","saat ping'i, 2 sn'de bir, offset günlüğe","db"],
+ ["H","K","record.start(t0 = şimdi + 3 sn)"],
+ ["K","H","ack + ilk örneğin zaman damgası"],
+ ["K","H","QUIC parçaları: önce ses, sonra video","d"],
+ ["H","K","rec.mute(t) · cam.off(t)"],
+ ["K","H","ack (gelmezse yeniden dene)"],
+ ["ph","Kapanış"],
+ ["H","K","record.stop(t1)"],
+ ["K","H","manifest: dosyalar, süreler, hash'ler"],
+ ["K","H","kalan parçalar, arka planda","d"],
+ ["H","H","doğrula → hizala → birleştir"]
+];
+const svg=document.getElementById('seq');
+const W=960,top=64,rh=34;
+let y=top,o='',bands='';
+const rows=[];
+steps.forEach(s=>{ if(s[0]==='ph'){rows.push({ph:s[1],y});y+=26}else{rows.push({s,y:y+rh/2+4});y+=rh} });
+const H=y+16;
+svg.setAttribute('viewBox','0 0 '+W+' '+H);
+o+='<defs><marker id="sa" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>';
+rows.forEach((r,i)=>{ if(r.ph){ const nx=rows.slice(i+1).find(q=>q.ph); const end=nx?nx.y:H-6; bands+='<rect x="0" y="'+r.y+'" width="'+W+'" height="'+(end-r.y)+'" fill="currentColor" fill-opacity="'+(i%2?0:.045)+'"/><text class="ph" x="10" y="'+(r.y+17)+'">'+esc(r.ph)+'</text>'; } });
+o+=bands;
+const nm={H:"Host uygulaması",R:"Sinyal + relay",K:"Konuk uygulaması"};
+Object.keys(L).forEach(k=>{o+='<line x1="'+L[k]+'" y1="46" x2="'+L[k]+'" y2="'+(H-8)+'" stroke="currentColor" stroke-opacity=".35" stroke-dasharray="2 4"/>';o+='<rect x="'+(L[k]-82)+'" y="8" width="164" height="36" rx="8" fill="'+(k==='R'?'none':'currentColor')+'" fill-opacity="'+(k==='R'?0:.08)+'" stroke="currentColor"/><text class="hd" x="'+L[k]+'" y="31" text-anchor="middle">'+nm[k]+'</text>'});
+rows.forEach(r=>{ if(!r.s)return; const [a,b,t,f]=r.s; const yy=r.y;
+  if(a===b){ const x=L[a]; const w=Math.max(150,t.length*7+20); const left=a==='K'?x-w-12:x+12;
+    o+='<rect x="'+left+'" y="'+(yy-14)+'" width="'+w+'" height="26" rx="6" fill="var(--bg)" stroke="currentColor"/><text x="'+(left+w/2)+'" y="'+(yy+4)+'" text-anchor="middle" style="stroke:var(--bg)">'+esc(t)+'</text>'; return; }
+  const x1=L[a],x2=L[b],dir=x2>x1?1:-1; const dash=(f||'').includes('d')?' stroke-dasharray="6 4"':''; const both=(f||'').includes('b');
+  const col=(f||'').includes('d')?'var(--live)':'currentColor';
+  o+='<line x1="'+(x1+dir*4)+'" y1="'+yy+'" x2="'+(x2-dir*4)+'" y2="'+yy+'" stroke="'+col+'" stroke-width="1.5"'+dash+' marker-end="url(#sa)"'+(both?' marker-start="url(#sa)"':'')+' style="color:'+col+'"/>';
+  const mx=(Math.abs(x2-x1)>400)?(x1+x2)/2+ (dir>0?-150:150):(x1+x2)/2;
+  o+='<text x="'+mx+'" y="'+(yy-6)+'" text-anchor="middle">'+esc(t)+'</text>';
+});
+svg.innerHTML=o;
+
+/* birleştirme hattı */
+const pipe=[
+ ["Manifest kontrolü","Beklenen dosyalar, süreler, olay günlüğü geldi mi?","Eksikse: canlı kopyayla devam",1],
+ ["Hash doğrulama","Her parçanın SHA-256'sı manifestle eşleşiyor mu?","Bozuk parça yeniden istenir",1],
+ ["Kaba hizalama","Saat ping günlüğü + t0 ile ~10 ms doğrulukta yerleşim","",0],
+ ["İnce hizalama","Konuğun yerel sesi ile host'taki canlı kopyası arasında çapraz korelasyon","Sessiz iz: kaba hizalamada kalır, düşük güven",1],
+ ["Drift düzeltme","Saat sapması ppm cinsinden ölçülür, rubato ile yeniden örnekleme","",0],
+ ["Olay günlüğü","Kurgudan çıkar aralıkları, kamera kapanmaları ve işaretler yalnızca işaret olarak eklenir. Ses kesilmez. Gerçek kayıt dışı aralıklar zaten sessizdir","",0],
+ ["Boşluk doldurma","Çökme veya disk dolması aralıkları için canlı kopya ayrı bir yedek izde verilir. Asıl WAV'a karıştırılmaz","Kopya da yoksa sessizlik + işaret",1],
+ ["Teslim paketi","t0'dan başlayan eşit uzunlukta izler, adlandırma kuralı, ayarlanabilir LUFS ve true-peak hedefi, FCPXML / Premiere / Resolve XML","",0]
+];
+document.getElementById('pipe').innerHTML=pipe.map(p=>'<li><b>'+esc(p[0])+'</b>'+esc(p[1])+(p[2]?'<br><span class="k f">Yedek: '+esc(p[2])+'</span>':'')+'</li>').join('');
+
+/* uç durumlar */
+const R={k:"Kritik",y:"Yüksek",o:"Orta"};
+const ec=[
+ ["Bağlantı","Konuğun interneti kayıt sırasında kopar","k","Data channel ping 3 sn yanıtsız","Konukta yerel kayıt sürer, aktarım duraklar. Yeniden bağlanınca ICE restart, saat ping'i yeniden başlar, offset sürekliliği kontrol edilir.","Host karosu \"Bağlantı koptu · yerel kayıt sürüyor\" ve kopma süresi. Konukta \"Bağlantı yok, kaydın güvende\"."],
+ ["Bağlantı","Host'un interneti kopar","k","Tüm konuklarda aynı anda ping kaybı","Konuklar kayda devam eder, komut beklemez. 15 dk host yoksa konuğa \"Kayda devam edilsin mi?\" sorulur.","Konukta \"Host'a ulaşılamıyor, kaydın sürüyor\". Host'ta yeniden bağlanma sayacı."],
+ ["Bağlantı","Kurumsal güvenlik duvarı UDP'yi engeller","y","ICE adayları başarısız, sadece TCP 443 açık","TURN over TLS 443'e düşülür. Aktarım hızı sınırlanır, video aktarımı kayıt sonrasına bırakılır.","Green room'da \"Bağlantı relay üzerinden, video kayıttan sonra aktarılacak\"."],
+ ["Bağlantı","Yüksek gecikme (>300 ms) ve jitter","o","RTT ve jitter istatistikleri","Canlı video kalitesi düşürülür, ses önceliklenir. Kayıt etkilenmez.","Karoda amber \"Gecikme yüksek, konuşmalar çakışabilir\"."],
+ ["Bağlantı","Davet linki başkasıyla paylaşılır veya ikinci cihazdan açılır","y","Token zaten aktif bir oturuma bağlı","İkinci cihaz bekleme odasına alınır, host onaylamadan katılamaz. Tek kullanımlık token.","Host'ta \"Deniz ikinci bir cihazdan katılmak istiyor: devret / reddet\"."],
+ ["Cihaz","USB mikrofon kayıt sırasında çıkarılır","k","CoreAudio cihaz listesi değişti bildirimi","İze sessizlik yazılır ve olay günlüğüne kaydedilir. Dahili mikrofona otomatik geçilmez, ses karakteri değişeceği için sorulur.","Konukta modal: \"Mikrofon çıkarıldı. Yeniden tak ya da dahili mikrofona geç\". Host şeridinde kırmızı uyarı."],
+ ["Cihaz","Bluetooth kulaklık mikrofonu seçilir (HFP, 16 kHz)","y","Cihaz örnekleme hızı < 44,1 kHz","Green room'da uyarı. Yeniden örnekleme kaliteyi düzeltmez, sadece oturum formatına uydurur.","\"AirPods'u yalnızca dinleme için kullan. Mikrofon olarak USB ya da dahili mikrofonu seç.\""],
+ ["Cihaz","Kayıt sırasında örnekleme hızı değişir","y","Cihaz özellik değişikliği bildirimi","Oturum hızı 48 kHz sabit kalır, gelen akış yeniden örneklenir. Değişim olay günlüğüne yazılır.","Host şeridinde küçük bilgi rozeti."],
+ ["Cihaz","Kulaklık yok, hoparlör açık","y","Çıkış cihazı türü + yankı tahmini","Canlıda AEC çalışır. Yerel kayıt ham kalır, bu yüzden sızma kayda girer.","Green room'da güçlü uyarı. Host'ta \"Deniz hoparlör kullanıyor\"."],
+ ["Cihaz","Kamera başka uygulamada kullanımda","o","AVCaptureDevice açılamadı","Ses-only katılım önerilir. Kamera serbest kalınca yeniden denenir.","\"Kamera başka bir uygulamada açık\" ve uygulama adı (varsa)."],
+ ["Cihaz","Kamera 4K desteklemiyor","o","Format listesi","Desteklenen en yüksek format seçilir.","Konuk karosunda \"1080p\" rozeti, host bunu kayıttan önce görür."],
+ ["Cihaz","Termal kısma: encoder kare kaçırır","y","Encode kuyruğu ve düşen kare sayacı","Kayıt sırasında çözünürlük değiştirilmez (dosya bölünür). Canlı akış kalitesi düşürülerek yük azaltılır. Kaçan kareler günlüğe yazılır.","Host sağlık panelinde \"Mert: 42 kare düştü\"."],
+ ["Depolama","Disk dolmak üzere","k","Yazma hızına göre kalan süre tahmini","Kalan süre 15 dk altına inince uyarı. Disk dolarsa önce video durur, ses sürer.","Konukta ve host'ta geri sayım: \"Disk ~12 dk sonra dolacak\"."],
+ ["Depolama","Kayıt hedefi harici diskti ve çıkarıldı","k","Volume unmount bildirimi","Kayıt otomatik olarak dahili diskte yeni dosyada sürer. Birleştirmede iki parça birleştirilir.","\"Harici disk çıkarıldı, kayıt dahili diskte sürüyor\"."],
+ ["Senkron","Sistem saati kayıt sırasında değişir (NTP düzeltmesi)","k","Duvar saati ile monotonik saat farkı sıçrar","Zaman damgaları yalnızca monotonik saatten (mach_continuous_time) alınır. Duvar saati sadece görüntüleme içindir.","Hiçbir şey, sorun tasarımla önlenir."],
+ ["Senkron","Mac uykuya geçer veya kapak kapanır","k","Güç yönetimi bildirimi","Kayıt sırasında uyku engellenir (IOPMAssertion). Kapak yine de kapanırsa boşluk işaretlenir.","Kayıt başlarken \"Bu Mac kayıt boyunca uykuya geçmeyecek\"."],
+ ["Senkron","Çapraz korelasyon başarısız (konuk hiç konuşmadı)","o","Korelasyon tepe değeri eşik altında","Kaba hizalamada kalınır.","Birleştirme ekranında \"düşük güven\" rozeti ve elle kaydırma kontrolü."],
+ ["Senkron","Drift beklenenden büyük (>100 ppm)","o","Ping günlüğünde eğim","Yine de düzeltilir. Cihaz saati şüpheli olarak işaretlenir.","Birleştirme raporunda uyarı."],
+ ["Aktarım","Konuk kayıttan hemen sonra uygulamayı kapatır","y","Kapatma isteği + bekleyen parçalar","Aktarım menü çubuğu işlemi olarak arka planda sürer.","\"Aktarım bitmedi (%72). Arka planda sürsün mü?\""],
+ ["Aktarım","Konuk hiç geri dönmez","y","Aktarım günlerce eksik","Host o konuk için canlı kopyayla tamamlayabilir. Konuğa yeniden aktarım linki gönderilebilir.","Birleştirme ekranında \"Canlı kopyayla tamamla\" ve \"Link gönder\"."],
+ ["Aktarım","Parça bozuk geldi","o","Hash uyuşmazlığı","Yalnızca o parça yeniden istenir.","Hiçbir şey, ilerleme çubuğu biraz geri gider."],
+ ["Aktarım","Konuk ölçülü (metered) veya mobil bağlantıda","o","Ağ türü bilgisi","Video aktarımı Wi-Fi'ye kadar ertelenir. Ses her durumda gönderilir.","\"Video Wi-Fi'ye bağlanınca gönderilecek (13,6 GB)\"."],
+ ["Kontrol","Host'un komutu konuğa ulaşmaz","y","Ack 2 sn içinde gelmez","Komut 3 kez yeniden gönderilir. Kurgudan çıkar işaretleri host'un olay günlüğünde zaten olduğu için birleştirmede yine uygulanır. Gerçek kayıt dışı komutu ack gelene kadar host'ta \"onaylanmadı\" görünür.","Host düğmesi \"bekliyor\" durumunda yanıp söner."],
+ ["Kontrol","Host susturur, aynı anda konuk kendini açar","o","Aynı izde çakışan olaylar","İki katman bağımsızdır: canlı susturma host'a, kendi mikrofonu konuğa aittir. Konuk açarsa host'a isteği bildirilir.","Host: \"Deniz mikrofonunu açmak istiyor\"."],
+ ["Kontrol","Kayıt başlatılırken bir konuk hazır değil","y","Hazırlık kontrolleri eksik","Başlatma engellenmez, host'a sorulur. Hazır olmayan konuk hazır olunca kayda dahil edilir.","\"2/3 cihaz hazır. Mert olmadan başlansın mı?\""],
+ ["Kontrol","Konuk kayıt sürerken katılır","o","Kayıt durumundayken yeni katılım","Konuğa t_join ile kayıt başlatılır. Zaman çizgisinde ortadan başlar.","Konukta \"Kayıt 00:21:10'dan beri sürüyor, sen şimdi dahil oluyorsun\"."],
+ ["Oda kurulumu","Ses kartı kayıt sırasında kopar","k","CoreAudio cihaz kaybı bildirimi","Kameraların HDMI sesi zaten kayıtta, yedek iz olarak işaretlenir. Kart geri gelince yeni dosya parçası açılır ve hizalanır.","Tüm şeritler kırmızı: \"Ses kartı bağlantısı koptu. Kameraların sesi yedek olarak kaydediliyor.\""],
+ ["Oda kurulumu","Kamera aşırı ısınır veya otomatik kapanır","y","Kaynaktan 2 sn kare gelmez","Kaynak çevrimdışı işaretlenir. Otomatik geçiş o kamerayı atlar, genel plana düşer. Olay günlüğe yazılır.","Kaynak karosu kırmızı: \"Kamera A sinyal vermiyor\". Kurulumda otomatik kapanma uyarısı önceden gösterilir."],
+ ["Oda kurulumu","Yakalama kartı USB'den düşer","y","AVFoundation cihaz bağlantı kesildi bildirimi","Kart geri takılınca aynı role yeniden bağlanır, yeni dosya parçası açılır. Parçalar birleştirmede hizalanır.","\"Cam Link #2 çıkarıldı\" ve kopma süresi."],
+ ["Oda kurulumu","USB bant genişliği yetmez, kareler düşer","y","Kurulumda bant tahmini, kayıtta düşen kare sayacı","Kurulum ekranı aynı denetleyicideki kartları uyarır. Kayıtta kareler sayılır, çözünürlük değiştirilmez.","Kurulumda \"Kamera A ve B aynı USB denetleyicisinde\". Kayıtta sağlık panelinde kare kaybı."],
+ ["Oda kurulumu","Encode yükü 3 × 4K'yı kaldırmaz","y","Encode kuyruğu büyür","Kurulumda yük testi yapılır. Yetmezse genel plan 1080p'ye düşürülmesi ya da ProRes/kamera içi kayıt önerilir.","\"Bu Mac 3 × 4K30 HEVC'yi gerçek zamanlı kodlayamıyor\" ve öneriler."],
+ ["Oda kurulumu","Girişler yanlış kişiye eşlenmiş","o","Senkron testinde seviye karşılaştırması","Doğru eşleme önerilir, otomatik değiştirilmez.","\"Deniz konuşurken en yüksek seviye Giriş 1'deydi. Eşlemeyi değiştir?\""],
+ ["Oda kurulumu","Mikrofonlar arası sızma (bleed)","o","Konuşmayan kişinin izinde diğerinin sesi (korelasyon)","ISO izler ham kalır. Sızma azaltma yalnızca canlı karışımda ve mixdown'da uygulanır. Otomatik geçiş sızmayı konuşma saymaz.","Kurulumda \"Dinamik ve yakın mikrofon önerilir\"."],
+ ["Oda kurulumu","Kameralar ses kartına göre kayar","o","Kare zaman damgası ile ses saati arasındaki eğim","Periyodik korelasyonla (kameranın HDMI sesi) ölçülür, dışa aktarımda düzeltilir.","Birleştirme raporunda kamera başına sapma."],
+ ["Oda kurulumu","Kare hızları farklı (29,97 / 30 / 25)","o","Kaynak format bilgisi","Oturum kare hızı seçilir, diğerleri dışa aktarımda uyarlanır (conform).","Kurulumda \"Kamera C 30 fps, oturum 29,97 fps\" uyarısı."],
+ ["Oda kurulumu","Kamera kendi kartına kaydediyor ama kayıt başlatılmamış","y","Uygulama kamerayı kontrol edemez, içeri aktarımda süre uyuşmazlığı","Kayıt başlarken kontrol listesi. İçeri aktarılan dosyalar HDMI sesiyle hizalanır.","\"Kamera içi kaydı başlattın mı?\" onay adımı."],
+ ["Oda kurulumu","Otomatik geçiş sık zıplar","o","Dakikadaki kesim sayısı","En kısa plan süresi ve gecikme eşikleri uygulanır. Ayarlar oturum içinde değiştirilebilir.","Program karosunda manuel moda tek tuşla geçiş."],
+ ["Kontrol","Konuk susturulmuşken konuşur","y","Mikrofon seviyesi (ses kaydedilmeden)","Yerel uyarı gösterilir. Kayda yine sessizlik yazılır.","Konukta \"Sessizdesin\" uyarısı."],
+ ["Kontrol","Gerçek kayıt dışı yanlışlıkla istenir","y","Onay adımı","Onay olmadan uygulanmaz. Onaylanırsa geri alınamaz.","\"Bu aralık hiçbir cihazda kaydedilmeyecek. Devam?\""],
+ ["Aktarım","Host Mac'i oturumdan sonra kapalı veya uykuda","y","Aktarım hedefi erişilemez","Dosyalar konukta şifreli bekler, host dönünce sürer. Program ayarı varsa şifreli ara depoya gider.","Konukta \"Host çevrimdışı, dosyaların bu Mac'te güvende bekliyor\"."],
+ ["Cihaz","Host Mac'i yükü kaldıramaz (SFU, mixer, canlı kopyalar, gelen aktarım)","y","Host green room'unda yük testi","Önerilen konuk sayısı ve kalite düşürülür. Gelen aktarım hızı sınırlanır.","\"Bu Mac'te en fazla 3 konuk ve 1080p önerilir\"."],
+ ["İzin ve gizlilik","Diskteki kayıt dosyalarına başkası erişir","k","Tasarım gereği","Yerel dosyalar oturum anahtarıyla şifrelenir. Dışa aktarımda host'ta çözülür.","Green room'da güvenlik satırı."],
+ ["Yaşam döngüsü","Host uygulaması çöker","k","Yeniden açılışta kilit dosyası","Konuklar kayda devam eder. Açılışta oturum kurtarılır, konuklar yeniden bağlanır.","\"Bölüm 42 kesintiye uğradı. Konuklar kayda devam ediyor, yeniden bağlan\"."],
+ ["Yaşam döngüsü","Konuk uygulaması çöker","k","Yeniden açılışta tamamlanmamış dosya","fMP4 ve WAV başlıkları onarılır, kayıt yeni dosyada sürer.","\"Kurtarılan kayıt bulundu: 00:38'e kadar. Aktarıma eklendi\"."],
+ ["Yaşam döngüsü","Uygulama sürümleri uyumsuz","o","Bağlantıdaki protokol sürümü","Küçük farkta geriye uyumlu mod. Büyük farkta katılım engellenir.","\"Katılmak için Podcasto'yu güncelle\"."],
+ ["İzin ve gizlilik","Mikrofon veya kamera izni reddedilmiş","y","AVCaptureDevice yetki durumu","Kayıt başlatılamaz. Sistem Ayarları'nın ilgili sayfasına derin link.","Green room'da engelleyici adım ve \"Ayarları aç\"."],
+ ["İzin ve gizlilik","Konuk kayıt onayı vermez","y","Onay adımı","Sadece canlı katılır. Ne yerelde ne host'ta kaydı tutulmaz.","Host'ta \"Mert kayda onay vermedi\" rozeti."],
+ ["İzin ve gizlilik","Konuk görüntülü konuşur ama video kaydına izin vermez","y","Green room'daki ayrı görüntü izni","Video yazıcısı oluşturulmaz. Host'taki canlı kopya sadece ses. Otomatik geçiş o kişi konuşunca başka plan seçer.","Konuk karosunda \"Canlı · kaydedilmiyor\". Kayıt sağlığında video satırı yok."],
+ ["İzin ve gizlilik","Konuk kayıt sırasında video iznini geri çeker","y","Konuktan izin değişikliği olayı","Video dosyası o anda kapanır. Önceki bölüm için konuğa sorulur: sakla / sil.","Host'a bildirim: \"Mert görüntü kaydını kapattı (00:23:10)\"."],
+ ["İzin ve gizlilik","Video zorunlu oturuma izin vermeyen konuk","o","Oturum ayarı ile konuk izni çelişir","Konuk sadece sesli katılır ya da katılmaz. Bu, davet linkinde önceden yazılıdır.","Davette: \"Bu bölümde video kaydedilecek\"."],
+ ["İzin ve gizlilik","İzin yokken video yanlışlıkla yazılır (hata)","k","Otomatik test: izin yoksa video yazıcısı oluşturulmamalı","Kural: dosya oluşturulup sonradan silinmez, hiç oluşturulmaz. Canlı kopya ve program çıktısı da aynı kurala uyar.","Hiçbir şey. Bu bir yayın öncesi test kapısıdır."],
+ ["İzin ve gizlilik","Odada izin vermeyen kişi genel planda görünür","y","İzin + kamera rolü eşlemesi","Kurulum ekranı çakışmayı uyarır, genel plan kaydı varsayılan olarak durdurulur.","\"Deniz görüntü kaydına izin vermedi, Kamera C onu da çekiyor\"."],
+ ["İzin ve gizlilik","Konuk oturumdan sonra kaydını silmek ister","o","Konuktan silme isteği","Host'a bildirim gider. Yayınlanmamış oturumda dosyalar kaldırılır, kararı host verir.","Konukta \"Silme isteği host'a gönderildi\"."]
+];
+const cats=["Tümü",...new Set(ec.map(e=>e[0]))];
+let cur="Tümü",q="";
+const flt=document.getElementById('flt');
+flt.innerHTML=cats.map(c=>'<button type="button" aria-pressed="'+(c===cur)+'" data-c="'+esc(c)+'">'+esc(c)+'</button>').join('')+'<input id="q" type="search" placeholder="Ara: disk, kamera, çökme…" aria-label="Uç durumlarda ara">';
+const render=()=>{
+  const list=ec.filter(e=>(cur==="Tümü"||e[0]===cur)&&(!q||e.join(' ').toLocaleLowerCase('tr').includes(q)));
+  document.getElementById('ec').innerHTML=list.map(e=>'<tr><td>'+esc(e[1])+'<div class="mut small" style="font-weight:400">'+esc(e[0])+'</div></td><td><span class="risk '+e[2]+'">'+R[e[2]]+'</span></td><td>'+esc(e[3])+'</td><td>'+esc(e[4])+'</td><td>'+esc(e[5])+'</td></tr>').join('')||'<tr><td colspan="5">Eşleşen durum yok.</td></tr>';
+  const k=list.filter(e=>e[2]==='k').length;
+  document.getElementById('cnt').textContent=list.length+' durum gösteriliyor · '+k+' kritik';
+};
+flt.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;cur=b.dataset.c;flt.querySelectorAll('button').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));render()});
+document.getElementById('q').addEventListener('input',ev=>{q=ev.target.value.trim().toLocaleLowerCase('tr');render()});
+document.querySelectorAll('.stack').forEach(t=>{const hs=[...t.querySelectorAll('th')].map(h=>h.textContent);new MutationObserver(()=>t.querySelectorAll('tbody tr').forEach(tr=>[...tr.children].forEach((td,i)=>{if(!td.dataset.l&&td.colSpan===1)td.dataset.l=hs[i]||''}))).observe(t.tBodies[0],{childList:true});t.querySelectorAll('tbody tr').forEach(tr=>[...tr.children].forEach((td,i)=>{td.dataset.l=hs[i]||''}))});
+render();
+}
+</script>
+</body>
+</html>
