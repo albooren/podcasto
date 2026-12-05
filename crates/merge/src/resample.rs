@@ -104,6 +104,16 @@ impl<I: Iterator<Item = f32>> Window<I> {
     /// The `TAPS` input samples starting at `first`, zero outside the input.
     fn taps(&mut self, first: i64) -> [f32; TAPS] {
         let last = first + TAPS as i64 - 1;
+        // Far ahead of what is buffered: skip the input without keeping it.
+        let end = self.base + self.buf.len() as i64;
+        if first - end > KEEP as i64 && !self.done {
+            let skip = (first - end) as usize;
+            self.buf.clear();
+            if self.input.nth(skip - 1).is_none() {
+                self.done = true;
+            }
+            self.base = first;
+        }
         while self.base + (self.buf.len() as i64) <= last && !self.done {
             match self.input.next() {
                 Some(s) => self.buf.push(s),

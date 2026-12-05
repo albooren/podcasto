@@ -11,6 +11,7 @@ use serde::Serialize;
 use crate::align::{Confidence, Method, Placement, place};
 use crate::loudness::{Gain, Meter};
 use crate::resample::render_into;
+use recorder::manifest::MANIFEST_FILE;
 
 const GUESTS_DIR: &str = "konuklar";
 const PACKAGE_DIR: &str = "teslim";
@@ -108,7 +109,14 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     for source in &sources {
         let file = format!("{:02} {}.wav", written.len() + 1, safe(&source.person));
         match write_aligned(&source.path, &part.join(&file), source.placement, out_len) {
-            Ok(()) => {
+            Ok(missing) => {
+                if missing > 0 {
+                    problems.push(format!(
+                        "{}: dosyanın son {:.1} sn'si okunamadı (dosya eksik ya da bozuk), sessizlikle dolduruldu.",
+                        source.person,
+                        frames_s(missing as f64)
+                    ));
+                }
                 written.push(part.join(&file));
                 reports.push(report_line(source, file));
             }
@@ -190,6 +198,16 @@ fn guest_sources(dir: &Path, host: &SessionManifest, problems: &mut Vec<String>)
             continue;
         }
         let placement = place(host, &m);
+        let guest_frames = m.frames_written as f64 * placement.ratio;
+        if !placement.is_plausible()
+            || placement.offset_frames + guest_frames < 0.0
+            || placement.offset_frames > host.frames_written as f64
+        {
+            problems.push(format!(
+                "{name}: zaman bilgisi kaydın dışına düşüyor (Mac'lerden birinin saati yanlış olabilir), birleştirmeye girmedi."
+            ));
+            continue;
+        }
         let gaps: Vec<[f64; 2]> = m
             .gaps
             .iter()
@@ -205,6 +223,13 @@ fn guest_sources(dir: &Path, host: &SessionManifest, problems: &mut Vec<String>)
             } else {
                 name.clone()
             };
+            if !is_track_name(&t.file_name) {
+                problems.push(format!(
+                    "{person}: geçersiz dosya adı ({}), birleştirmeye girmedi.",
+                    t.file_name
+                ));
+                continue;
+            }
             let path = folder.join(&t.file_name);
             if !path.exists() {
                 problems.push(format!("{person}: {} gelmedi.", t.file_name));
@@ -219,6 +244,15 @@ fn guest_sources(dir: &Path, host: &SessionManifest, problems: &mut Vec<String>)
         }
     }
     out
+}
+
+/// A recorder track name inside the guest's folder: `track-….wav`, no path parts.
+fn is_track_name(name: &str) -> bool {
+    name.starts_with("track-")
+        && name.ends_with(".wav")
+        && name != MANIFEST_FILE
+        && !name.contains(['/', '\\', ':'])
+        && !name.contains("..")
 }
 
 fn frames_s(frames: f64) -> f64 {
@@ -273,14 +307,23 @@ fn to_i24(s: f32) -> i32 {
         .clamp(-FULL_SCALE, FULL_SCALE - 1.0) as i32
 }
 
-fn write_aligned(src: &Path, dst: &Path, p: Placement, out_len: usize) -> Result<(), MergeError> {
+/// Writes the aligned track; returns how many of the source's frames could not be read.
+fn write_aligned(src: &Path, dst: &Path, p: Placement, out_len: usize) -> Result<u64, MergeError> {
     let reader = hound::WavReader::open(src)?;
-    if reader.spec().channels != 1 {
+    let s = reader.spec();
+    if s.channels != 1
+        || s.sample_rate != SAMPLE_RATE
+        || s.bits_per_sample != BIT_DEPTH
+        || s.sample_format != hound::SampleFormat::Int
+    {
         return Err(MergeError::Wav(hound::Error::Unsupported));
     }
+    let expected = u64::from(reader.len());
+    let mut read = 0u64;
     let input = reader
         .into_samples::<i32>()
         .map_while(Result::ok)
+        .inspect(|_| read += 1)
         .map(|s| s as f32 / FULL_SCALE);
     let mut writer = hound::WavWriter::create(dst, spec())?;
     let mut failed = None;
@@ -295,7 +338,11 @@ fn write_aligned(src: &Path, dst: &Path, p: Placement, out_len: usize) -> Result
         return Err(e.into());
     }
     writer.finalize()?;
-    Ok(())
+    // Input after the take's end is never pulled; only a short read counts.
+    let needed = ((out_len as f64 - p.offset_frames) / p.ratio)
+        .ceil()
+        .max(0.0) as u64;
+    Ok(expected.min(needed).saturating_sub(read))
 }
 
 /// Sums the aligned tracks block by block (they are equal length).

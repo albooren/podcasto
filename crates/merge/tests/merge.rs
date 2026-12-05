@@ -64,7 +64,8 @@ fn guest(frames: u64, start_s: f64, ppm: f64, samples: usize, rtt_ns: u64) -> Se
         clock_rtt_ns: Some(rtt_ns),
         clock_log: (0..samples as u64)
             .map(|i| ClockSample {
-                at_ns: G0 + i * 1_000_000_000,
+                // Spread over the take, as a guest that stays connected would log them.
+                at_ns: G0 + i * frames * 1_000_000_000 / 48_000 / samples.max(1) as u64,
                 offset_ns: offset,
                 rtt_ns,
             })
@@ -304,4 +305,98 @@ fn rerun_replaces_package_and_refuses_a_take_still_recording() {
     host.state = SessionState::Recording;
     host.write_atomic(&root).unwrap();
     assert!(merge(&root, &Options::default()).is_err());
+}
+
+#[test]
+fn clock_samples_from_only_the_start_of_a_long_take_are_not_high_confidence() {
+    let host = manifest("Sen", 3600 * 48_000, anchors(T0, 3600, 0.0));
+    let mut g = guest(3600 * 48_000, 1.5, 0.0, 5, 1_000_000);
+    let log = &mut g.remote.as_mut().unwrap().clock_log;
+    for (i, s) in log.iter_mut().enumerate() {
+        s.at_ns = G0 + i as u64 * 10_000_000_000;
+        s.offset_ns += [300_000, -300_000, 300_000, -300_000, 300_000][i];
+    }
+    let p = place(&host, &g);
+    assert_eq!(p.confidence, Confidence::Orta, "{p:?}");
+    assert!(p.uncertainty_ms.unwrap() >= 10.0, "{p:?}");
+}
+
+#[test]
+fn truncated_guest_file_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    session(
+        &root,
+        &manifest("Sen", 48_000, anchors(T0, 1, 0.0)),
+        &vec![0.0; 48_000],
+    );
+    let g = guest(48_000, 0.0, 0.0, 3, 1_000_000);
+    add_guest(&root, "01 Deniz", &g, &vec![0.5; 48_000]);
+    let wav = root
+        .join("konuklar")
+        .join("01 Deniz")
+        .join(&g.tracks[0].file_name);
+    let bytes = fs::read(&wav).unwrap();
+    fs::write(&wav, &bytes[..bytes.len() / 2]).unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(
+        report.problems.iter().any(|p| p.contains("Deniz")),
+        "{:?}",
+        report.problems
+    );
+}
+
+#[test]
+fn guest_track_names_cannot_leave_the_guest_folder() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    session(
+        &root,
+        &manifest("Sen", 48_000, anchors(T0, 1, 0.0)),
+        &vec![0.0; 48_000],
+    );
+    let mut g = guest(48_000, 0.0, 0.0, 3, 1_000_000);
+    g.tracks[0].file_name = "../../track-01-sen.wav".into();
+    let dir = root.join("konuklar").join("01 Deniz");
+    fs::create_dir_all(&dir).unwrap();
+    g.write_atomic(&dir).unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert_eq!(report.sources.len(), 1, "{report:?}");
+    assert!(
+        report.problems.iter().any(|p| p.contains("Deniz")),
+        "{:?}",
+        report.problems
+    );
+}
+
+#[test]
+fn guest_far_outside_the_take_is_reported_not_rendered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let host = manifest("Sen", 48_000, anchors(T0, 1, 0.0));
+    session(&root, &host, &vec![0.0; 48_000]);
+    let mut g = guest(48_000, 0.0, 0.0, 0, 0);
+    let remote = g.remote.as_mut().unwrap();
+    remote.clock_offset_ns = None;
+    remote.clock_rtt_ns = None;
+    g.started_at_unix_ms = host.started_at_unix_ms + 10 * 3600 * 1000;
+    add_guest(&root, "01 Deniz", &g, &vec![0.5; 48_000]);
+    let report = merge(&root, &Options::default()).unwrap();
+    assert_eq!(report.sources.len(), 1, "{report:?}");
+    assert!(
+        report.problems.iter().any(|p| p.contains("Deniz")),
+        "{:?}",
+        report.problems
+    );
+}
+
+#[test]
+fn large_negative_offset_skips_ahead_correctly() {
+    let x: Vec<f32> = (0..2_000_000).map(|i| (i % 1000) as f32 / 1000.0).collect();
+    let y = render(&x, -1_900_000.5, 1.0, 1000);
+    assert!(
+        (y[500] - (x[1_900_500] + x[1_900_501]) / 2.0).abs() < 0.02,
+        "{}",
+        y[500]
+    );
 }

@@ -12,6 +12,12 @@ const NS_PER_FRAME: f64 = 1e9 / SAMPLE_RATE as f64;
 const HIGH_MIN_SAMPLES: usize = 3;
 /// … and at most this much uncertainty.
 const HIGH_MAX_UNCERTAINTY_MS: f64 = 10.0;
+/// Clock samples spanning less of the take than this do not give a usable slope.
+const MIN_SPAN_FOR_SLOPE: f64 = 0.5;
+/// Assumed drift between two Macs' system clocks where no samples cover the take.
+const UNCOVERED_PPM: f64 = 10.0;
+/// Beyond this a placement is treated as broken timing data, not drift.
+pub const MAX_DRIFT_PPM: f64 = 1000.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum Confidence {
@@ -56,6 +62,14 @@ impl Placement {
             uncertainty_ms: Some(0.0),
             method: Method::Reference,
         }
+    }
+
+    /// Finite and within [`MAX_DRIFT_PPM`].
+    pub fn is_plausible(&self) -> bool {
+        self.offset_frames.is_finite()
+            && self.ratio.is_finite()
+            && self.ratio > 0.0
+            && self.drift_ppm().abs() <= MAX_DRIFT_PPM
     }
 
     /// How much faster the guest's audio clock ran than the host's, in ppm.
@@ -129,17 +143,27 @@ pub fn place(host: &SessionManifest, guest: &SessionManifest) -> Placement {
     let (h, g) = (timeline(host), timeline(guest));
     let samples = clock_samples(guest);
     match (h, g) {
-        (Some(h), Some(g)) if !samples.is_empty() => by_clock(&h, &g, &samples),
+        (Some(h), Some(g)) if !samples.is_empty() => by_clock(guest, &h, &g, &samples),
         (h, g) => by_wall_clock(host, guest, h.as_ref(), g.as_ref()),
     }
 }
 
-fn by_clock(h: &Timeline, g: &Timeline, samples: &[ClockSample]) -> Placement {
+/// Guest-clock span of the take, ns from the guest's reference.
+fn take_span(m: &SessionManifest, g: &Timeline) -> (f64, f64) {
+    (g.line.at(0.0), g.line.at(m.frames_written as f64))
+}
+
+fn by_clock(
+    guest: &SessionManifest,
+    h: &Timeline,
+    g: &Timeline,
+    samples: &[ClockSample],
+) -> Placement {
     let best = samples.iter().map(|s| s.rtt_ns).min().unwrap_or(0);
     // Long round trips carry the most asymmetry: keep the samples near the best one.
     let good: Vec<&ClockSample> = samples
         .iter()
-        .filter(|s| s.rtt_ns <= best.saturating_mul(2).max(best + 1_000_000))
+        .filter(|s| s.rtt_ns <= best.saturating_mul(2).max(best.saturating_add(1_000_000)))
         .collect();
     let o0 = good[0].offset_ns;
     let points: Vec<(f64, f64)> = good
@@ -151,18 +175,46 @@ fn by_clock(h: &Timeline, g: &Timeline, samples: &[ClockSample]) -> Placement {
             )
         })
         .collect();
-    let offset = fit(&points).map(|(l, _)| l).unwrap_or_else(|| Line {
+    let flat = || Line {
         a: points.iter().map(|p| p.1).sum::<f64>() / points.len() as f64,
         b: 0.0,
-    });
+    };
+    // How far the offset line is carried beyond (or between) its samples, and its error.
+    let (start, end) = take_span(guest, g);
+    let lo = points.iter().map(|p| p.0).fold(f64::INFINITY, f64::min);
+    let hi = points.iter().map(|p| p.0).fold(f64::NEG_INFINITY, f64::max);
+    let take = (end - start).max(1.0);
+    let covered = (hi - lo) / take >= MIN_SPAN_FOR_SLOPE;
+    let (offset, slope_error_ns) = match fit(&points) {
+        Some((line, _)) if covered => {
+            let n = points.len() as f64;
+            let mx = points.iter().map(|p| p.0).sum::<f64>() / n;
+            let sxx: f64 = points.iter().map(|p| (p.0 - mx).powi(2)).sum();
+            let ss: f64 = points.iter().map(|p| (p.1 - line.at(p.0)).powi(2)).sum();
+            let stderr = if n > 2.0 {
+                (ss / (n - 2.0) / sxx).sqrt()
+            } else {
+                0.0
+            };
+            let reach = (start - mx).abs().max((end - mx).abs());
+            (line, stderr * reach)
+        }
+        // Too short a stretch for a slope: hold the offset and allow for the system
+        // clocks drifting apart over the part of the take the samples do not cover.
+        _ => {
+            let uncovered = (lo - start).max(0.0) + (end - hi).max(0.0);
+            (flat(), UNCOVERED_PPM * 1e-6 * uncovered)
+        }
+    };
     // host ns − host ref = K + c + (1 + d)·(guest ns − guest ref)
     let k = (g.ref_ns as i128 - h.ref_ns as i128 + o0 as i128) as f64;
     let scale = 1.0 + offset.b;
     let offset_frames = (k + offset.a + g.line.a * scale - h.line.a) / h.line.b;
     let ratio = g.line.b * scale / h.line.b;
-    let uncertainty_ms = (best as f64 / 2.0 + h.residual_ns.max(g.residual_ns)) / 1e6;
+    let uncertainty_ms =
+        (best as f64 / 2.0 + h.residual_ns.max(g.residual_ns) + slope_error_ns) / 1e6;
     let confidence =
-        if samples.len() >= HIGH_MIN_SAMPLES && uncertainty_ms <= HIGH_MAX_UNCERTAINTY_MS {
+        if covered && good.len() >= HIGH_MIN_SAMPLES && uncertainty_ms <= HIGH_MAX_UNCERTAINTY_MS {
             Confidence::Yuksek
         } else {
             Confidence::Orta
