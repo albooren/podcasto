@@ -3,10 +3,12 @@
 
 pub mod clock;
 pub mod convert;
+pub mod engine;
 pub mod error;
 pub mod manifest;
 pub mod repair;
 pub mod sink;
+pub mod source;
 pub mod tracks;
 
 pub use error::RecorderError;
