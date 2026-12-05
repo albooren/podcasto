@@ -8,6 +8,7 @@
 pub mod align;
 pub mod fcpxml;
 pub mod fit;
+pub mod layout;
 pub mod loudness;
 mod package;
 pub mod resample;

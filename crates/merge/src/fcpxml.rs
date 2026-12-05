@@ -95,10 +95,10 @@ pub fn write(
     }
     let mut people: Vec<&str> = Vec::new();
     for (i, c) in video.iter().enumerate() {
-        let lane = match people.iter().position(|p| *p == c.person) {
+        let lane = match people.iter().position(|p| *p == c.label) {
             Some(k) => k + 1,
             None => {
-                people.push(&c.person);
+                people.push(&c.label);
                 people.len()
             }
         };
@@ -114,7 +114,7 @@ pub fn write(
         let duration = (media - trim).min(total - start);
         let name = format!(
             "{} {}",
-            c.person,
+            c.label,
             c.path.file_name().unwrap_or_default().to_string_lossy()
         );
         let _ = writeln!(

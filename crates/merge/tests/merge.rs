@@ -612,3 +612,69 @@ fn absurd_fps_does_not_set_the_grid() {
     );
     assert!(!xml.contains("1000000000"), "{xml}");
 }
+
+fn camera_json(dir: &Path, camera: u32, first_ns: u64, frames: u64) {
+    let seg = format!("video-{camera:02}-000.mov");
+    let json = serde_json::json!({
+        "camera": format!("Kamera {camera}"), "width": 1920, "height": 1080, "fps": 30.0, "state": "finished",
+        "segments": [{ "file": seg, "first_frame_ns": first_ns,
+                       "last_frame_ns": first_ns + (frames - 1) * 33_333_333, "frames": frames, "dropped": 0 }]
+    });
+    let name = if camera == 1 {
+        "video.json".to_string()
+    } else {
+        format!("video-{camera:02}.json")
+    };
+    fs::write(dir.join(name), serde_json::to_vec(&json).unwrap()).unwrap();
+    fs::write(dir.join(seg), b"movie").unwrap();
+}
+
+#[test]
+fn several_cameras_of_one_mac_each_get_a_lane() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let mut host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    host.video = true;
+    session(&root, &host, &vec![0.1; 10 * 48_000]);
+    camera_json(&root, 1, T0 + 1_000_000_000, 90);
+    camera_json(&root, 2, T0 + 1_000_000_000, 90);
+    fs::write(
+        root.join("duzen.json"),
+        r#"{"people":[{"track":1,"name":"Sen","camera":1}],
+            "cameras":[{"index":1,"name":"FaceTime","role":"close","person":"Sen","offset_ms":0},
+                       {"index":2,"name":"Sony","role":"wide","person":null,"offset_ms":40}]}"#,
+    )
+    .unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    let lanes: Vec<(String, u32, f64)> = report
+        .video
+        .iter()
+        .map(|v| (v.label.clone(), v.index, v.start_s))
+        .collect();
+    assert_eq!(lanes.len(), 2, "{lanes:?}");
+    assert_eq!((lanes[0].0.as_str(), lanes[0].1), ("Sen · yakın", 1));
+    assert_eq!((lanes[1].0.as_str(), lanes[1].1), ("Genel plan", 2));
+    assert!(
+        (lanes[0].2 - 1.0).abs() < 1e-3 && (lanes[1].2 - 0.96).abs() < 1e-3,
+        "{lanes:?}"
+    );
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(
+        xml.contains("video-02-000.mov") && xml.contains("name=\"Genel plan"),
+        "{xml}"
+    );
+}
+
+#[test]
+fn second_camera_without_a_layout_is_numbered() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let mut host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    host.video = true;
+    session(&root, &host, &vec![0.1; 10 * 48_000]);
+    camera_json(&root, 1, T0, 30);
+    camera_json(&root, 2, T0, 30);
+    let report = merge(&root, &Options::default()).unwrap();
+    let labels: Vec<&str> = report.video.iter().map(|v| v.label.as_str()).collect();
+    assert_eq!(labels, ["Sen", "Sen 2"]);
+}

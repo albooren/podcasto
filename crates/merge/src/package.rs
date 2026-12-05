@@ -10,9 +10,10 @@ use serde::Serialize;
 
 use crate::align::{Confidence, Method, Placement, place};
 use crate::fcpxml::{self, AudioClip};
+use crate::layout::Layout;
 use crate::loudness::{Gain, Meter};
 use crate::resample::render_into;
-use crate::video::{Clip, VideoReport, place_person};
+use crate::video::{Clip, Labels, VideoReport, place_person};
 use recorder::manifest::MANIFEST_FILE;
 
 const GUESTS_DIR: &str = "konuklar";
@@ -151,9 +152,19 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     write_labels(&host, &part.join(LABELS_FILE))?;
     let mut clips: Vec<Clip> = Vec::new();
     let mut video = Vec::new();
-    for p in &people {
-        if let Some((c, r)) = place_person(&p.name, &p.dir, &p.manifest, p.placement, &mut problems)
-        {
+    let layout = Layout::read(dir);
+    let host_labels = |index: u32| layout.as_ref().and_then(|l| l.label(index));
+    let no_labels = |_: u32| None;
+    for (i, p) in people.iter().enumerate() {
+        let labels: Labels = if i == 0 { &host_labels } else { &no_labels };
+        for (c, r) in place_person(
+            &p.name,
+            &p.dir,
+            &p.manifest,
+            p.placement,
+            labels,
+            &mut problems,
+        ) {
             clips.extend(c);
             video.push(r);
         }
