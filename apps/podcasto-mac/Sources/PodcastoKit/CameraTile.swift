@@ -11,4 +11,6 @@ public struct CameraTile: Identifiable {
     public let problem: String?
     /// The camera permission was refused: the page offers System Settings.
     public var needsPermission = false
+    /// False: previewed only, left out of the take ("Kayda dahil" off).
+    public var recorded = true
 }

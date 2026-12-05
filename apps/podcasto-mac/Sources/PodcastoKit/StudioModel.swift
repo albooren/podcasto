@@ -15,6 +15,7 @@ public final class StudioModel: ObservableObject {
     public static let sessionsRootKey = "sessionsRoot"
     public static let videoPresetKey = "videoPreset"
     public static let studioPreviewHiddenKey = "studioPreviewHidden"
+    public static let camerasLeftOutKey = "camerasLeftOut"
     public static let guestVideoMaxKey = "guestVideoMax"
     public static let cameraKey = "videoCamera"
     public static let layoutKey = "studioLayout"
@@ -150,11 +151,13 @@ public final class StudioModel: ObservableObject {
                 CameraTile(id: cam.cameraID, title: Self.tileTitle(cam),
                            session: previewers[cam.cameraID]?.previewSession,
                            problem: cam.connected ? previewProblems[cam.cameraID] : "Kamera bulunamadı",
-                           needsPermission: cam.connected && previewDenied)
+                           needsPermission: cam.connected && previewDenied,
+                           recorded: isCameraRecorded(cam.cameraID))
             }
         }
         return [CameraTile(id: "single", title: singleCameraName, session: video.previewSession,
-                           problem: previewProblems["single"], needsPermission: previewDenied)]
+                           problem: previewProblems["single"], needsPermission: previewDenied,
+                           recorded: isCameraRecorded("single"))]
     }
 
     static func tileTitle(_ cam: PlannedCamera) -> String {
@@ -295,7 +298,7 @@ public final class StudioModel: ObservableObject {
                 synthetic: synthetic,
                 labels: labels.count == channelCount ? labels : [],
                 channels: chosenChannels,
-                video: videoPreset != .off
+                video: videoPreset != .off && takeRecordsVideo
             )
             let (info, session) = try engine.start(config)
             self.session = session
@@ -394,6 +397,29 @@ public final class StudioModel: ObservableObject {
         }
     }
 
+    /// "Kayda dahil" on a camera tile: the camera's ID, or "single" for the one-camera setting.
+    /// A camera left out is still previewed; the take does not record it (remembered).
+    public func isCameraRecorded(_ id: String) -> Bool {
+        !(defaults.stringArray(forKey: Self.camerasLeftOutKey) ?? []).contains(id)
+    }
+
+    public func setCameraRecorded(_ id: String, _ recorded: Bool) {
+        var out = Set(defaults.stringArray(forKey: Self.camerasLeftOutKey) ?? [])
+        if recorded { out.remove(id) } else { out.insert(id) }
+        objectWillChange.send()
+        defaults.set(out.sorted(), forKey: Self.camerasLeftOutKey)
+    }
+
+    /// The layout's cameras the take records (not left out on their tiles).
+    public var recordedCameras: [PlannedCamera] {
+        plannedCameras.filter { isCameraRecorded($0.cameraID) }
+    }
+
+    /// False when every camera is left out: the take is audio-only.
+    private var takeRecordsVideo: Bool {
+        layout.usesCameras(labels: labels) ? !recordedCameras.isEmpty : isCameraRecorded("single")
+    }
+
     /// "Görüntüyü aç" on the studio page: video at 1080p unless a quality is already chosen.
     /// The preview then opens the camera, which asks for the camera permission the first time.
     public func turnOnVideo() {
@@ -488,7 +514,7 @@ public final class StudioModel: ObservableObject {
                 singlePreviewOpen = false
             }
             refreshCameras()
-            startCameras(plannedCameras, dir: dir)
+            startCameras(recordedCameras, dir: dir)
             return
         }
         // The single camera keeps running from the preview into the take.

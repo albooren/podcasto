@@ -150,12 +150,37 @@ private struct CameraTiles: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            Text(tile.title)
-                .font(.system(size: 11, weight: .medium))
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
-                .padding(6)
+            HStack(spacing: 6) {
+                Text(tile.title)
+                    .font(.system(size: 11, weight: .medium))
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                Spacer(minLength: 4)
+                if !model.isRecording {
+                    Toggle("Kayda dahil", isOn: Binding(get: { tile.recorded },
+                                                        set: { model.setCameraRecorded(tile.id, $0) }))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                        .help(tile.recorded ? "Bu kamera kayda girer." : "Bu kamera yalnızca önizlenir, kayda girmez.")
+                }
+            }
+            .padding(6)
+        }
+        .overlay(alignment: .top) {
+            if !tile.recorded, !model.isRecording {
+                Text("Kayda girmeyecek")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 2)
+                    .background(Theme.warn, in: Capsule())
+                    .padding(.top, 8)
+            }
         }
         .frame(height: height)
         .frame(maxWidth: .infinity)

@@ -211,6 +211,53 @@ final class StudioPreviewTests: XCTestCase {
         XCTAssertEqual(primary.calls.last, "close", "no camera stays on during an audio-only take")
     }
 
+    func testCameraLeftOutIsPreviewedButNotRecorded() async {
+        model.videoPreset = .hd1080
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        model.setCameraRecorded("single", false)
+        await model.settleVideo()
+        XCTAssertEqual(model.cameraTiles.map(\.recorded), [false])
+        XCTAssertEqual(primary.calls, ["preview 1080p"], "the preview stays on")
+        model.start(now: Date())
+        await model.settleVideo()
+        XCTAssertEqual(engine.lastConfig?.video, false, "an audio-only take")
+        XCTAssertFalse(primary.calls.contains { $0.hasPrefix("start") })
+    }
+
+    func testLayoutCameraLeftOutIsNotRecorded() async {
+        model.videoPreset = .hd1080
+        model.layout = twoCameraLayout()
+        model.setCameraRecorded("b", false)
+        model.setPreviewShown(true)
+        await model.settleVideo()
+        XCTAssertEqual(model.cameraTiles.map(\.recorded), [true, false])
+        XCTAssertEqual(made.count, 2, "both cameras are previewed")
+        model.start(now: Date())
+        await model.settleVideo()
+        XCTAssertEqual(engine.lastConfig?.video, true)
+        XCTAssertTrue(made[0].calls.contains { $0.hasPrefix("start") })
+        XCTAssertFalse(made[1].calls.contains { $0.hasPrefix("start") })
+        XCTAssertEqual(made[1].calls.last, "close")
+    }
+
+    func testAllLayoutCamerasLeftOutMakeAnAudioOnlyTake() async {
+        model.videoPreset = .hd1080
+        model.layout = twoCameraLayout()
+        model.setCameraRecorded("a", false)
+        model.setCameraRecorded("b", false)
+        model.start(now: Date())
+        await model.settleVideo()
+        XCTAssertEqual(engine.lastConfig?.video, false)
+    }
+
+    func testCameraChoiceIsRemembered() {
+        model.setCameraRecorded("b", false)
+        let again = StudioModel(engine: engine, defaults: defaults, video: FakeVideo())
+        XCTAssertFalse(again.isCameraRecorded("b"))
+        XCTAssertTrue(again.isCameraRecorded("a"))
+    }
+
     func testLeavingTheStudioClosesLayoutCameras() async {
         model.videoPreset = .hd1080
         model.layout = twoCameraLayout()
