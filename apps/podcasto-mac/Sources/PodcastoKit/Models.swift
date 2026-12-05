@@ -32,12 +32,15 @@ public struct StartConfig: Encodable, Equatable, Sendable {
     /// Test tone with this many channels instead of a device.
     public var synthetic: Int?
     public var labels: [String]
+    /// Input channels to record (1-based); empty records every channel.
+    public var channels: [Int]
     public var allowSilence: Bool
     /// Video is recorded with this take (`session.json` promises `video.json`).
     public var video: Bool
 
     public init(outDir: String, title: String? = nil, device: String? = nil, synthetic: Int? = nil,
-                labels: [String] = [], allowSilence: Bool = false, video: Bool = false) {
+                labels: [String] = [], channels: [Int] = [], allowSilence: Bool = false, video: Bool = false) {
+        self.channels = channels
         self.video = video
         self.outDir = outDir
         self.title = title

@@ -39,6 +39,38 @@ final class StudioModelTests: XCTestCase {
         XCTAssertTrue(cfg.outDir.hasSuffix("2026-12-05 18.30 Bölüm 42"), cfg.outDir)
     }
 
+    func testEveryChannelIsRecordedUntilOneIsTurnedOff() {
+        model.refreshDevices()
+        XCTAssertEqual(model.recordChannels, [true, true])
+        model.start(now: t0)
+        XCTAssertEqual(engine.lastConfig?.channels, [], "all channels: nothing to choose")
+    }
+
+    func testOnlyTheChosenChannelsAreRecorded() {
+        model.refreshDevices()
+        model.recordChannels = [false, true]
+        model.start(now: t0)
+        XCTAssertEqual(engine.lastConfig?.channels, [2])
+        XCTAssertEqual(engine.lastConfig?.labels.count, 2, "labels still cover every channel")
+    }
+
+    func testNoChosenChannelDoesNotStart() {
+        model.refreshDevices()
+        model.recordChannels = [false, false]
+        model.start(now: t0)
+        XCTAssertEqual(model.phase, .idle)
+        XCTAssertNil(engine.lastConfig)
+        XCTAssertEqual(model.errorMessage, "Kaydedilecek en az bir kanal seçin.")
+    }
+
+    func testChannelChoiceIsRememberedPerDevice() {
+        model.refreshDevices()
+        model.recordChannels = [true, false]
+        let again = StudioModel(engine: engine, defaults: defaults)
+        again.refreshDevices()
+        XCTAssertEqual(again.recordChannels, [true, false])
+    }
+
     func testStartFailureShowsErrorAndStaysIdle() {
         engine.startError = "microphone access denied"
         model.start(now: t0)
