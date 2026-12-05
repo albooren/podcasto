@@ -84,3 +84,12 @@ public struct VideoSettings: Equatable, Sendable {
         self.bitrate = bitrate
     }
 }
+
+public extension VideoSettings {
+    /// The preset's name ("1080p") when the camera gives that size, else the real size
+    /// ("1280×720"): a camera that falls back to a lower format is shown as it is.
+    func sizeTitle(preset: VideoPreset) -> String {
+        if let size = preset.size, size.width == width, size.height == height { return preset.title }
+        return "\(width)×\(height)"
+    }
+}

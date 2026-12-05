@@ -127,10 +127,11 @@ public final class JoinModel: ObservableObject {
             await previous?.value
             guard let self else { return }
             switch await video.start(dir: dir, preset: preset, cameraID: camera, index: 1) {
-            case .recording:
+            case .recording(let s):
                 videoRecording = true
-                videoText = "Görüntün kaydediliyor · \(preset.title)"
-                reportVideo("kaydediyor \(preset.title)")
+                let size = s.sizeTitle(preset: preset)
+                videoText = "Görüntün kaydediliyor · \(size)"
+                reportVideo("kaydediyor \(size)")
             case .failed(let reason):
                 videoText = "Görüntü kaydı yok: \(reason)"
                 reportVideo("kayıt yok: \(reason)")

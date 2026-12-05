@@ -71,6 +71,15 @@ final class StudioVideoTests: XCTestCase {
         XCTAssertEqual(model.videoText, "Görüntü kaydı durdu: Kamera bağlantısı kesildi.")
     }
 
+    func testFallbackFormatShowsTheRealSize() async {
+        model.videoPreset = .hd1080
+        video.outcome = .recording(VideoSettings(camera: "FaceTime", width: 1280, height: 720, fps: 30, codec: .hevc,
+                                                 bitrate: 10_000_000))
+        model.start(now: t0)
+        await model.videoTask?.value
+        XCTAssertEqual(model.videoText, "Görüntü kaydediliyor · 1280×720 · FaceTime")
+    }
+
     func testDiskTimeCountsTheVideo() async {
         model.videoPreset = .hd1080
         model.start(now: t0)
@@ -155,6 +164,18 @@ final class GuestVideoTests: XCTestCase {
         XCTAssertEqual(video.calls.last, "start 1080p take")
         XCTAssertEqual(factory.guest.calls.last, "videoStatus kaydediyor 1080p")
         XCTAssertEqual(model.videoText, "Görüntün kaydediliyor · 1080p")
+    }
+
+    func testGuestFallbackFormatShowsTheRealSize() async {
+        await model.setVideoConsent(true)
+        model.join()
+        video.outcome = .recording(VideoSettings(camera: "C", width: 1280, height: 720, fps: 30, codec: .hevc,
+                                                 bitrate: 10_000_000))
+        started(video: true, max: "1080p")
+        model.tick()
+        await model.videoTask?.value
+        XCTAssertEqual(model.videoText, "Görüntün kaydediliyor · 1280×720")
+        XCTAssertEqual(factory.guest.calls.last, "videoStatus kaydediyor 1280×720")
     }
 
     func testStopEndsTheVideo() async {
@@ -247,5 +268,26 @@ final class RoomVideoTests: XCTestCase {
         XCTAssertEqual(model.guests.first?.transfer, .audioDone(bytes: 9))
         XCTAssertEqual(model.pendingTransferNames, [], "the audio is there; merge need not warn")
         XCTAssertTrue(model.hasPendingTransfers, "video still on its way")
+    }
+
+    func testGuestWhoLeftDuringVideoUploadIsNotPendingForever() {
+        let factory = FakeRoomFactory()
+        let model = RoomModel(factory: factory, makeAudio: { _ in FakeLiveAudio() })
+        model.open(title: "x")
+        model.recordingStarted(sessionId: "s1", dir: nil, videoMax: .hd1080)
+        factory.host.participants = [ParticipantInfo(participantId: 1, name: "Mert", state: "disconnected", muted: false)]
+        factory.host.pending = [
+            .guestTransfer(1, GuestTransferStatus(sessionId: "s1", receivedBytes: 9, filesDone: 2, filesTotal: 3,
+                                                  state: "audio_done", message: nil)),
+        ]
+        model.tick(now: Date())
+        XCTAssertEqual(model.guests.first?.transfer, .videoMissing(bytes: 9))
+        XCTAssertFalse(model.hasPendingTransfers, "a guest who is gone cannot send the rest")
+        factory.host.participants = []
+        model.tick(now: Date())
+        XCTAssertFalse(model.hasPendingTransfers)
+        factory.host.participants = [ParticipantInfo(participantId: 1, name: "Mert", state: "admitted", muted: false)]
+        model.tick(now: Date())
+        XCTAssertTrue(model.hasPendingTransfers, "back again: the video may still come")
     }
 }

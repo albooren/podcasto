@@ -160,6 +160,9 @@ private struct GuestRowView: View {
             Label("Ses teslim alındı ✓ · görüntü geliyor (\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))",
                   systemImage: "arrow.down.circle")
                 .font(.system(size: 11)).foregroundStyle(Theme.muted)
+        case .videoMissing:
+            Label("Ses teslim alındı ✓ · görüntü gelmedi (konuk bağlı değil)", systemImage: "video.slash")
+                .font(.system(size: 11)).foregroundStyle(Theme.warn)
         case .done:
             Label("Teslim alındı ✓", systemImage: "checkmark.circle.fill")
                 .font(.system(size: 11)).foregroundStyle(Theme.ok)

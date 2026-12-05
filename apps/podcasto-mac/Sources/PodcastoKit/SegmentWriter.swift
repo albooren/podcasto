@@ -16,6 +16,7 @@ public final class SegmentWriter: @unchecked Sendable {
         let part: URL
         let startPTS: CMTime
         var firstNs: UInt64 = 0
+        var lastNs: UInt64 = 0
         var lastPTS: CMTime = .invalid
         var lastDuration: CMTime = .invalid
         var frames = 0
@@ -69,7 +70,17 @@ public final class SegmentWriter: @unchecked Sendable {
         state = VideoManifest(camera: settings.camera, width: settings.width, height: settings.height,
                               fps: settings.fps, codec: settings.codec.rawValue, state: "recording",
                               reason: nil, withdrawnAtNs: nil, deletedSegments: 0, segments: [])
+        removeOrphans()
         queue.sync { save() }
+    }
+
+    /// Hidden parts of this camera left by a crash: never complete, never sent.
+    private func removeOrphans() {
+        let prefix = String(format: ".video-%02d-", camera)
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(".part.mov") {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
+        }
     }
 
     public var manifest: VideoManifest { queue.sync { state } }
@@ -114,7 +125,9 @@ public final class SegmentWriter: @unchecked Sendable {
                            notify: true)
                 return
             }
-            if open.frames == 0 { open.firstNs = toContinuousNs(pts) }
+            let ns = toContinuousNs(pts)
+            if open.frames == 0 { open.firstNs = ns }
+            open.lastNs = ns
             open.frames += 1
             open.lastPTS = pts
             open.lastDuration = sample.duration
@@ -284,7 +297,7 @@ public final class SegmentWriter: @unchecked Sendable {
         open.input.markAsFinished()
         open.writer.endSession(atSourceTime: open.lastPTS + duration)
         let segment = VideoManifest.Segment(file: segmentName(open.index), firstFrameNs: open.firstNs,
-                                            lastFrameNs: toContinuousNs(open.lastPTS), frames: open.frames,
+                                            lastFrameNs: open.lastNs, frames: open.frames,
                                             dropped: open.dropped)
         nonisolated(unsafe) let writer = open.writer
         let part = open.part

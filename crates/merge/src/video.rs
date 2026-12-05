@@ -11,7 +11,7 @@ use recorder::manifest::SessionManifest;
 use recorder::tracks::SAMPLE_RATE;
 use serde::{Deserialize, Serialize};
 
-use crate::align::{Placement, frame_at};
+use crate::align::{Confidence, Placement, frame_at};
 
 pub const VIDEO_MANIFEST: &str = "video.json";
 /// Highest frame rate taken from a `video.json` (it sets the timeline's grid).
@@ -71,6 +71,9 @@ pub struct VideoReport {
     pub index: u32,
     /// Lane name in `proje.fcpxml`.
     pub label: String,
+    /// Where the person's audio (and so their camera) sits on the host's timeline.
+    pub offset_ms: f64,
+    pub confidence: Confidence,
     pub segments: usize,
     /// Package time of the first segment.
     pub start_s: f64,
@@ -246,6 +249,8 @@ fn place_camera(
         camera: video.camera.clone(),
         index: cam.index,
         label: cam.label.clone(),
+        offset_ms: placement.offset_ms(),
+        confidence: placement.confidence,
         segments: clips.len(),
         start_s: clips.first().map_or(0.0, |c| c.start_s),
         state: video.state.clone(),

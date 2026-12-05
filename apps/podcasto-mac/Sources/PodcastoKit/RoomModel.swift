@@ -36,6 +36,8 @@ public struct GuestRow: Identifiable, Equatable, Sendable {
         case receiving(bytes: UInt64)
         /// The audio is verified; promised video is still arriving.
         case audioDone(bytes: UInt64)
+        /// The audio is verified, but the guest left before their video arrived.
+        case videoMissing(bytes: UInt64)
         case done
         case refused(String)
     }
@@ -65,6 +67,8 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     private var room: (any HostRoomAPI)?
     private var audio: (any LiveAudioAPI)?
     private var statuses: [UInt32: GuestRecordingStatus] = [:]
+    /// Guests in the room now (admitted); only they can still send their video.
+    private var present: Set<UInt32> = []
     private var offlineSince: [UInt32: Date] = [:]
     /// Per guest, per take: a take can still be arriving while the next one records.
     private var transfers: [UInt32: [String: GuestTransferStatus]] = [:]
@@ -125,7 +129,9 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
 
     /// Some guest's files for the current take have not all been verified yet.
     public var hasPendingTransfers: Bool {
-        transfers.values.contains { takes in takes.values.contains { $0.state != "done" } }
+        transfers.contains { id, takes in
+            takes.values.contains { $0.state != "done" && ($0.state != "audio_done" || present.contains(id)) }
+        }
     }
 
     public func applyAddress() {
@@ -174,6 +180,7 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
                 }
             }
             for p in participants { names[p.participantId] = p.name }
+            present = Set(participants.filter { $0.state == "admitted" }.map(\.participantId))
             guests = participants.map { row($0, now: now) }
         } catch {
             errorMessage = error.localizedDescription
@@ -200,7 +207,8 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         let transfer: GuestRow.Transfer? = shown.map { t in
             switch t.state {
             case "done": .done
-            case "audio_done": .audioDone(bytes: t.receivedBytes)
+            case "audio_done" where p.state == "admitted": .audioDone(bytes: t.receivedBytes)
+            case "audio_done": .videoMissing(bytes: t.receivedBytes)
             case "refused": .refused(t.message ?? "Aktarım reddedildi.")
             default: .receiving(bytes: t.receivedBytes)
             }
