@@ -631,3 +631,37 @@ fn clock_samples_are_logged_when_the_estimate_changes() {
     );
     assert!(log[0].at_ns > 0 && log[1].at_ns >= log[0].at_ns);
 }
+
+#[test]
+fn an_unchanged_clock_estimate_is_logged_again_every_ten_seconds() {
+    use recorder::manifest::RemoteInfo;
+    let tmp = temp_dir();
+    let out = tmp.path().join("relog");
+    let cfg = RecordConfig {
+        remote: Some(RemoteInfo {
+            room_id: "r".into(),
+            participant_id: 1,
+            host_start_ns: 1,
+            clock_offset_ns: None,
+            clock_rtt_ns: None,
+            clock_log: Vec::new(),
+        }),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    let t = 1_000_000_000_000u64;
+    rec.set_remote_clock_at(t, 7_000, 500);
+    rec.set_remote_clock_at(t + 5_000_000_000, 7_000, 500);
+    rec.set_remote_clock_at(t + 11_000_000_000, 7_000, 500);
+    thread::sleep(Duration::from_millis(200));
+    rec.stop().unwrap();
+    let log = SessionManifest::read(&out)
+        .unwrap()
+        .remote
+        .unwrap()
+        .clock_log;
+    assert_eq!(
+        log.iter().map(|s| s.at_ns).collect::<Vec<_>>(),
+        vec![t, t + 11_000_000_000]
+    );
+}

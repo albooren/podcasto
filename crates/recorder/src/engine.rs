@@ -91,8 +91,13 @@ pub struct RecorderStatus {
 #[derive(Default)]
 struct RemoteClock {
     latest: Option<(i64, u64)>,
+    logged_at: u64,
     pending: Vec<ClockSample>,
 }
+
+/// An unchanged estimate is logged again after this long, so a quiet, stable link still
+/// leaves samples across the whole take for the merge's offset line.
+const CLOCK_RELOG_NS: u64 = 10_000_000_000;
 
 /// A running recording.
 pub struct Recorder {
@@ -314,11 +319,18 @@ impl Recorder {
     /// Latest host clock offset and its round trip; saved at the next checkpoint. Each
     /// change is also logged with this Mac's time, for the merge's drift estimate.
     pub fn set_remote_clock(&self, offset_ns: i64, rtt_ns: u64) {
+        self.set_remote_clock_at(crate::clock::now_ns(), offset_ns, rtt_ns);
+    }
+
+    /// [`Self::set_remote_clock`] at a given time on this Mac's clock.
+    pub fn set_remote_clock_at(&self, at_ns: u64, offset_ns: i64, rtt_ns: u64) {
         let mut clock = self.remote_clock.lock().unwrap_or_else(|e| e.into_inner());
-        if clock.latest != Some((offset_ns, rtt_ns)) {
+        let changed = clock.latest != Some((offset_ns, rtt_ns));
+        if changed || at_ns.saturating_sub(clock.logged_at) >= CLOCK_RELOG_NS {
             clock.latest = Some((offset_ns, rtt_ns));
+            clock.logged_at = at_ns;
             clock.pending.push(ClockSample {
-                at_ns: crate::clock::now_ns(),
+                at_ns,
                 offset_ns,
                 rtt_ns,
             });
