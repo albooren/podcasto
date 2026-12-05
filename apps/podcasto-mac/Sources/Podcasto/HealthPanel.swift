@@ -11,6 +11,9 @@ struct HealthPanel: View {
             SectionTitle(text: "Kayıt sağlığı")
             row("Disk", model.diskLeft.map { "\($0) yer var" } ?? "—",
                 level: (s?.diskSecondsLeft ?? .max) < 1800 ? .warn : .ok)
+            if let video = model.videoText {
+                row("Görüntü", video, level: video.hasPrefix("Görüntü kaydediliyor") || video == "Görüntü kaydedildi" ? .ok : .warn)
+            }
             row("Kayıp örnek", s.map { "\($0.droppedFrames)" } ?? "—", level: (s?.droppedFrames ?? 0) > 0 ? .warn : .ok)
             row("Boşluk", s.map { "\($0.gaps)" } ?? "—", level: (s?.gaps ?? 0) > 0 ? .warn : .ok)
             row("Aygıt kesintisi", s.map { "\($0.xruns)" } ?? "—", level: (s?.xruns ?? 0) > 0 ? .warn : .ok)

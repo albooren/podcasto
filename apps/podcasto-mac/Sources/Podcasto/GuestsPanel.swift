@@ -112,6 +112,10 @@ private struct GuestRowView: View {
                 Spacer()
                 badge
             }
+            if let video = guest.video {
+                Label("Görüntü: \(video)", systemImage: "video")
+                    .font(.system(size: 11)).foregroundStyle(Theme.muted)
+            }
             if let transfer = guest.transfer {
                 transferLine(transfer)
             }
@@ -150,6 +154,10 @@ private struct GuestRowView: View {
         switch transfer {
         case .receiving(let bytes):
             Label("Aktarım · \(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)) alındı",
+                  systemImage: "arrow.down.circle")
+                .font(.system(size: 11)).foregroundStyle(Theme.muted)
+        case .audioDone(let bytes):
+            Label("Ses teslim alındı ✓ · görüntü geliyor (\(ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: .file)))",
                   systemImage: "arrow.down.circle")
                 .font(.system(size: 11)).foregroundStyle(Theme.muted)
         case .done:

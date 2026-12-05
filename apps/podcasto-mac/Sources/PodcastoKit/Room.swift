@@ -33,6 +33,8 @@ public struct GuestRecordingStatus: Codable, Equatable, Sendable {
     public var failure: String?
     /// `recording`, `finished` or `failed`.
     public var state: String
+    /// The guest app's video state ("kaydediyor 1080p", "kapattı 00:23:10"), as sent.
+    public var video: String? = nil
 }
 
 /// A guest's files for a take as the host receives them.
@@ -41,7 +43,7 @@ public struct GuestTransferStatus: Codable, Equatable, Sendable {
     public var receivedBytes: UInt64
     public var filesDone: UInt32
     public var filesTotal: UInt32
-    /// `receiving`, `done` or `refused`.
+    /// `receiving`, `audio_done` (video still coming), `done` or `refused`.
     public var state: String
     public var message: String?
 }
@@ -53,13 +55,21 @@ public struct TransferProgress: Codable, Equatable, Sendable {
     public var totalBytes: UInt64
     public var done: Bool
     public var failure: String?
+    /// The audio and `session.json` are at the host; video may still be on its way.
+    public var audioDone: Bool
+    public var videoAckedBytes: UInt64
+    public var videoTotalBytes: UInt64
 
-    public init(sessionId: String, ackedBytes: UInt64, totalBytes: UInt64, done: Bool, failure: String?) {
+    public init(sessionId: String, ackedBytes: UInt64, totalBytes: UInt64, done: Bool, failure: String?,
+                audioDone: Bool = false, videoAckedBytes: UInt64 = 0, videoTotalBytes: UInt64 = 0) {
         self.sessionId = sessionId
         self.ackedBytes = ackedBytes
         self.totalBytes = totalBytes
         self.done = done
         self.failure = failure
+        self.audioDone = audioDone || done
+        self.videoAckedBytes = videoAckedBytes
+        self.videoTotalBytes = videoTotalBytes
     }
 }
 
@@ -87,7 +97,9 @@ public enum GuestRoomEvent: Equatable, Sendable {
     case stopRecording(sessionId: String)
     case marker(String)
     case disconnected(String)
-    case recordingStarted(sessionId: String, dir: String)
+    /// `video`: this take promised video (the guest had consented); `videoMax`: the
+    /// host's quality cap (`4k`, `1080p`, `off`).
+    case recordingStarted(sessionId: String, dir: String, videoMax: String?, video: Bool)
     case recordingStopped(sessionId: String, dir: String, summary: SessionSummary?)
     case recordingError(sessionId: String, message: String)
     case transferProgress(TransferProgress)
@@ -99,6 +111,8 @@ public struct GuestRecording: Codable, Equatable, Sendable {
     public var sessionId: String
     public var dir: String
     public var status: RecorderStatus
+    public var videoMax: String? = nil
+    public var video: Bool? = nil
 }
 
 public struct ClockOffset: Codable, Equatable, Sendable {
@@ -158,6 +172,25 @@ private struct RawEvent: Decodable {
     var ackedBytes: UInt64?
     var totalBytes: UInt64?
     var done: Bool?
+    var video: VideoField?
+    var videoMax: String?
+    var audioDone: Bool?
+    var videoAckedBytes: UInt64?
+    var videoTotalBytes: UInt64?
+}
+
+/// `video` is a bool in `recording_started` and a text in `guest_status`.
+private enum VideoField: Decodable {
+    case flag(Bool)
+    case text(String)
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) { self = .flag(b) } else { self = .text(try c.decode(String.self)) }
+    }
+
+    var flag: Bool { if case .flag(let b) = self { b } else { false } }
+    var text: String? { if case .text(let t) = self { t } else { nil } }
 }
 
 extension HostRoomEvent {
@@ -173,7 +206,8 @@ extension HostRoomEvent {
         case "guest_status":
             self = .guestStatus(pid, GuestRecordingStatus(
                 sessionId: e.sessionId ?? "", elapsedFrames: e.elapsedFrames ?? 0,
-                droppedFrames: e.droppedFrames ?? 0, failure: e.failure, state: e.state ?? ""))
+                droppedFrames: e.droppedFrames ?? 0, failure: e.failure, state: e.state ?? "",
+                video: e.video?.text))
         case "guest_transfer":
             self = .guestTransfer(pid, GuestTransferStatus(
                 sessionId: e.sessionId ?? "", receivedBytes: e.receivedBytes ?? 0, filesDone: e.filesDone ?? 0,
@@ -198,7 +232,9 @@ extension GuestRoomEvent {
         case "stop_recording": self = .stopRecording(sessionId: sid)
         case "marker": self = .marker(e.label ?? "")
         case "disconnected": self = .disconnected(e.reason ?? "")
-        case "recording_started": self = .recordingStarted(sessionId: sid, dir: e.dir ?? "")
+        case "recording_started":
+            self = .recordingStarted(sessionId: sid, dir: e.dir ?? "", videoMax: e.videoMax,
+                                     video: e.video?.flag ?? false)
         case "recording_stopped":
             // A failed stop carries {"error"} instead of a summary.
             self = .recordingStopped(sessionId: sid, dir: e.dir ?? "", summary: e.summary)
@@ -206,7 +242,8 @@ extension GuestRoomEvent {
         case "transfer_progress":
             self = .transferProgress(TransferProgress(
                 sessionId: sid, ackedBytes: e.ackedBytes ?? 0, totalBytes: e.totalBytes ?? 0,
-                done: e.done ?? false, failure: e.failure))
+                done: e.done ?? false, failure: e.failure, audioDone: e.audioDone ?? false,
+                videoAckedBytes: e.videoAckedBytes ?? 0, videoTotalBytes: e.videoTotalBytes ?? 0))
         default: self = .unknown(e.type)
         }
     }
@@ -221,8 +258,8 @@ public protocol HostRoomAPI: RoomAudioTransport {
     func remove(_ participantId: UInt32) throws
     func mute(_ participantId: UInt32) throws
     /// Returns the host clock value sent to guests. Guest files for the take go to
-    /// `dir/konuklar/`.
-    func startRecording(sessionId: String, dir: URL?) throws -> UInt64
+    /// `dir/konuklar/`; `videoMax` caps the guests' video quality.
+    func startRecording(sessionId: String, dir: URL?, videoMax: VideoPreset?) throws -> UInt64
     func stopRecording() throws
     func marker(_ label: String) throws
     func invite(addrs: [String]) throws -> String
@@ -236,6 +273,10 @@ public protocol GuestRoomAPI: RoomAudioTransport {
     func setMuted(_ muted: Bool) throws
     func stopRecording() throws
     func leave() throws
+    /// The guest's video consent; takes started after this promise video or not.
+    func setVideo(_ enabled: Bool) throws
+    /// The video state shown in the host's guest list.
+    func videoStatus(_ text: String?) throws
     func poll() throws -> GuestPoll
     /// Leaves, finalizes a running local recording and frees the handle.
     func close()
@@ -385,11 +426,12 @@ final class FFIHostRoom: HostRoomAPI, @unchecked Sendable {
     func stopRecording() throws { try command(["cmd": "stop_recording"]) }
     func marker(_ label: String) throws { try command(["cmd": "marker", "label": label]) }
 
-    func startRecording(sessionId: String, dir: URL?) throws -> UInt64 {
+    func startRecording(sessionId: String, dir: URL?, videoMax: VideoPreset?) throws -> UInt64 {
         lock.lock()
         defer { lock.unlock() }
         var command: [String: Any] = ["cmd": "start_recording", "session_id": sessionId]
         if let dir { command["dir"] = dir.path }
+        if let videoMax { command["video_max"] = videoMax.rawValue }
         let cmd = json(command)
         return try takeJSON(StartedAt.self, podcasto_room_host_command(try live(), cmd)).hostStartNs
     }
@@ -455,6 +497,10 @@ final class FFIGuestRoom: GuestRoomAPI, @unchecked Sendable {
     func setMuted(_ muted: Bool) throws { try command(["cmd": "set_muted", "muted": muted]) }
     func stopRecording() throws { try command(["cmd": "stop_recording"]) }
     func leave() throws { try command(["cmd": "leave"]) }
+    func setVideo(_ enabled: Bool) throws { try command(["cmd": "set_video", "enabled": enabled]) }
+    func videoStatus(_ text: String?) throws {
+        try command(text.map { ["cmd": "video_status", "text": $0] } ?? ["cmd": "video_status"])
+    }
 
     func poll() throws -> GuestPoll {
         lock.lock()

@@ -1,0 +1,32 @@
+import AVFoundation
+import Foundation
+@testable import PodcastoKit
+
+@MainActor
+final class FakeVideo: VideoRecorderAPI {
+    var calls: [String] = []
+    var outcome: VideoStartOutcome = .recording(VideoSettings(camera: "FaceTime", width: 1920, height: 1080, fps: 30,
+                                                              codec: .hevc, bitrate: 10_000_000))
+    var previewError: Error?
+    var onFailure: ((String) -> Void)?
+    var previewSession: AVCaptureSession? { nil }
+
+    func cameras() -> [CameraInfo] { [CameraInfo(id: "c1", name: "FaceTime")] }
+
+    func openPreview(cameraID: String?, preset: VideoPreset) async throws {
+        calls.append("preview \(preset.rawValue)")
+        if let previewError { throw previewError }
+    }
+
+    func closePreview() { calls.append("close") }
+
+    func start(dir: URL, preset: VideoPreset, cameraID: String?) async -> VideoStartOutcome {
+        calls.append("start \(preset.rawValue) \(dir.lastPathComponent)")
+        return outcome
+    }
+
+    func stop() async { calls.append("stop") }
+    func fail(reason: String) async { calls.append("fail \(reason)") }
+    func withdraw(atNs: UInt64) async { calls.append("withdraw") }
+    func resolveWithdrawal(delete: Bool) async { calls.append("resolve \(delete)") }
+}

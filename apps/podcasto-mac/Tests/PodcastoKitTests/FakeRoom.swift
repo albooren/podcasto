@@ -26,9 +26,11 @@ final class FakeHostRoom: HostRoomAPI, @unchecked Sendable {
     func remove(_ pid: UInt32) throws { calls.append("remove \(pid)") }
     func mute(_ pid: UInt32) throws { calls.append("mute \(pid)") }
     var lastStartDir: URL?
-    func startRecording(sessionId: String, dir: URL?) throws -> UInt64 {
+    var lastVideoMax: VideoPreset?
+    func startRecording(sessionId: String, dir: URL?, videoMax: VideoPreset?) throws -> UInt64 {
         calls.append("start \(sessionId)")
         lastStartDir = dir
+        lastVideoMax = videoMax
         return 42
     }
     func stopRecording() throws { calls.append("stop") }
@@ -57,6 +59,8 @@ final class FakeGuestRoom: GuestRoomAPI, @unchecked Sendable {
     }
     func stopRecording() throws { calls.append("stop") }
     func leave() throws { calls.append("leave") }
+    func setVideo(_ enabled: Bool) throws { calls.append("video \(enabled)") }
+    func videoStatus(_ text: String?) throws { calls.append("videoStatus \(text ?? "-")") }
     func poll() throws -> GuestPoll {
         defer { next.events = [] }
         return next

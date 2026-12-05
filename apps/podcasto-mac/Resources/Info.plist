@@ -43,6 +43,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSCameraUsageDescription</key>
+	<string>Podcasto, görüntü kaydını açtığınızda kameranızı bu Mac'te yerel olarak kaydeder.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Podcasto, mikrofonunuzun veya ses kartınızın her kanalını ayrı bir dosyaya kaydeder.</string>
 </dict>

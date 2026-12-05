@@ -57,7 +57,7 @@ plutil -lint "${APP}/Contents/Info.plist"
 require_archs "${APP}/Contents/MacOS/${APP_NAME}"
 require_archs "${APP}/Contents/Helpers/podcasto"
 
-echo "==> Signing with ${SIGN_IDENTITY} (hardened runtime, microphone entitlement)"
+echo "==> Signing with ${SIGN_IDENTITY} (hardened runtime, microphone and camera entitlements)"
 if [[ "${SIGN_TIMESTAMP:-0}" == "1" ]]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
 sign() { codesign --force --options runtime ${TIMESTAMP} --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "$@"; }
 # Inside-out: the nested tool first, then the bundle.
@@ -66,6 +66,10 @@ sign --identifier "${BUNDLE_ID}" "${APP}"
 codesign --verify --deep --strict --verbose=2 "${APP}"
 codesign -d --entitlements - "${APP}" 2>/dev/null | grep -q "device.audio-input" \
     || { echo "error: microphone entitlement missing from the app" >&2; exit 1; }
+codesign -d --entitlements - "${APP}" 2>/dev/null | grep -q "device.camera" \
+    || { echo "error: camera entitlement missing from the app" >&2; exit 1; }
+/usr/libexec/PlistBuddy -c "Print :NSCameraUsageDescription" "${APP}/Contents/Info.plist" >/dev/null \
+    || { echo "error: NSCameraUsageDescription missing from Info.plist" >&2; exit 1; }
 "${APP}/Contents/Helpers/podcasto" --version >/dev/null
 
 echo "Built: ${APP} (${VERSION})"

@@ -16,7 +16,7 @@ public typealias LiveAudioMaker = (any RoomAudioTransport) -> any LiveAudioAPI
 /// What the studio tells the room about its own recording.
 @MainActor
 public protocol RoomRecordingLink: AnyObject {
-    func recordingStarted(sessionId: String, dir: URL?)
+    func recordingStarted(sessionId: String, dir: URL?, videoMax: VideoPreset?)
     func recordingStopped()
     func markerAdded(label: String)
 }
@@ -34,6 +34,8 @@ public struct GuestRow: Identifiable, Equatable, Sendable {
 
     public enum Transfer: Equatable, Sendable {
         case receiving(bytes: UInt64)
+        /// The audio is verified; promised video is still arriving.
+        case audioDone(bytes: UInt64)
         case done
         case refused(String)
     }
@@ -44,6 +46,8 @@ public struct GuestRow: Identifiable, Equatable, Sendable {
     public var badge: Badge
     /// This take's files arriving from the guest; nil before any arrive.
     public var transfer: Transfer?
+    /// The guest's video state as they report it; nil when they never sent one.
+    public var video: String? = nil
 }
 
 /// The host's room: invite link, guests and their controls. Polled ~20 times a second.
@@ -111,9 +115,10 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         sessionOrder = []
     }
 
-    /// Guests with a take whose files have not all arrived, including ones who left.
+    /// Guests with a take whose audio has not all arrived, including ones who left.
+    /// (Video still arriving does not keep the audio out of a merge.)
     public var pendingTransferNames: [String] {
-        transfers.filter { $0.value.values.contains { $0.state != "done" } }
+        transfers.filter { $0.value.values.contains { !["done", "audio_done"].contains($0.state) } }
             .keys.sorted()
             .map { names[$0] ?? "Konuk \($0)" }
     }
@@ -134,9 +139,9 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
     public func remove(_ id: UInt32) { perform { try room?.remove(id) } }
     public func mute(_ id: UInt32) { perform { try room?.mute(id) } }
 
-    public func recordingStarted(sessionId: String, dir: URL?) {
+    public func recordingStarted(sessionId: String, dir: URL?, videoMax: VideoPreset? = nil) {
         if !sessionOrder.contains(sessionId) { sessionOrder.append(sessionId) }
-        perform { _ = try room?.startRecording(sessionId: sessionId, dir: dir) }
+        perform { _ = try room?.startRecording(sessionId: sessionId, dir: dir, videoMax: videoMax) }
     }
     public func recordingStopped() { perform { try room?.stopRecording() } }
     public func markerAdded(label: String) { perform { try room?.marker(label) } }
@@ -195,10 +200,12 @@ public final class RoomModel: ObservableObject, RoomRecordingLink {
         let transfer: GuestRow.Transfer? = shown.map { t in
             switch t.state {
             case "done": .done
+            case "audio_done": .audioDone(bytes: t.receivedBytes)
             case "refused": .refused(t.message ?? "Aktarım reddedildi.")
             default: .receiving(bytes: t.receivedBytes)
             }
         }
-        return GuestRow(id: p.participantId, name: p.name, muted: p.muted, badge: badge, transfer: transfer)
+        return GuestRow(id: p.participantId, name: p.name, muted: p.muted, badge: badge, transfer: transfer,
+                        video: statuses[p.participantId]?.video)
     }
 }

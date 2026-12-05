@@ -33,9 +33,12 @@ public struct StartConfig: Encodable, Equatable, Sendable {
     public var synthetic: Int?
     public var labels: [String]
     public var allowSilence: Bool
+    /// Video is recorded with this take (`session.json` promises `video.json`).
+    public var video: Bool
 
     public init(outDir: String, title: String? = nil, device: String? = nil, synthetic: Int? = nil,
-                labels: [String] = [], allowSilence: Bool = false) {
+                labels: [String] = [], allowSilence: Bool = false, video: Bool = false) {
+        self.video = video
         self.outDir = outDir
         self.title = title
         self.device = device
