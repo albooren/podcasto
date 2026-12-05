@@ -10,11 +10,11 @@ use serde::Serialize;
 
 use crate::align::{Confidence, Method, Placement, place};
 use crate::fcpxml::{self, AudioClip};
-use crate::layout::Layout;
+use crate::layout::{LAYOUT_FILE, Layout};
 use crate::loudness::{Gain, Meter};
 use crate::program::{ProgramReport, Shot, WINDOW_S, cut, cut_list, levels, speech, summary};
 use crate::resample::render_into;
-use crate::video::{Clip, Labels, VideoReport, place_person};
+use crate::video::{Clip, Labels, VideoReport, manifests, place_person};
 use recorder::manifest::MANIFEST_FILE;
 
 const GUESTS_DIR: &str = "konuklar";
@@ -164,12 +164,27 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
     let mut clips: Vec<Clip> = Vec::new();
     let mut video = Vec::new();
     let layout = Layout::read(dir);
+    if layout.is_none() && dir.join(LAYOUT_FILE).exists() {
+        problems
+            .push("Stüdyo düzeni (duzen.json) okunamadı; kameralar düzensiz yerleştirildi.".into());
+    }
     let mut owners: Vec<usize> = Vec::new();
+    // Lane names already taken, with the (person, camera) that took them.
+    let mut taken: Vec<(String, (usize, u32))> = Vec::new();
     let host_labels = |index: u32| layout.as_ref().and_then(|l| l.label(index));
     let no_labels = |_: u32| None;
     for (i, p) in people.iter().enumerate() {
         let labels: Labels = if i == 0 { &host_labels } else { &no_labels };
-        for (c, r) in place_person(
+        if i > 0 && !p.manifest.video {
+            if !manifests(&p.dir).is_empty() {
+                problems.push(format!(
+                    "{}: bu kayıt için görüntü sözü verilmemişti; gelen görüntü yok sayıldı.",
+                    p.name
+                ));
+            }
+            continue;
+        }
+        for (mut c, mut r) in place_person(
             &p.name,
             &p.dir,
             &p.manifest,
@@ -177,6 +192,11 @@ pub fn merge(dir: &Path, opts: &Options) -> Result<Report, MergeError> {
             labels,
             &mut problems,
         ) {
+            let label = unique_label(&mut taken, &r.label, (i, r.index));
+            for clip in &mut c {
+                clip.label.clone_from(&label);
+            }
+            r.label = label;
             owners.extend(std::iter::repeat_n(i, c.len()));
             clips.extend(c);
             video.push(r);
@@ -612,4 +632,22 @@ impl Cameras<'_> {
             })
             .collect()
     }
+}
+
+/// `label`, or `label (2)`, `label (3)` … when another camera already has it, so every
+/// camera keeps its own lane (a guest named "Genel plan", two channels with one name).
+fn unique_label(taken: &mut Vec<(String, (usize, u32))>, label: &str, key: (usize, u32)) -> String {
+    let free = |name: &str, taken: &[(String, (usize, u32))]| {
+        taken.iter().all(|(n, k)| n != name || *k == key)
+    };
+    let mut name = label.to_string();
+    let mut n = 2;
+    while !free(&name, taken) {
+        name = format!("{label} ({n})");
+        n += 1;
+    }
+    if !taken.iter().any(|(t, k)| *t == name && *k == key) {
+        taken.push((name.clone(), key));
+    }
+    name
 }

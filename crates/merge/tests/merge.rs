@@ -916,3 +916,80 @@ fn program_project_and_cut_list_are_written() {
         );
     }
 }
+
+#[test]
+fn guest_named_like_the_wide_shot_gets_its_own_lane() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let mut host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    host.video = true;
+    session(&root, &host, &vec![0.1; 10 * 48_000]);
+    camera_json(&root, 1, T0, 90);
+    camera_json(&root, 2, T0, 90);
+    fs::write(
+        root.join("duzen.json"),
+        r#"{"people":[{"track":1,"name":"Sen","camera":1}],
+            "cameras":[{"index":1,"role":"close","person":"Sen"},{"index":2,"role":"wide"}]}"#,
+    )
+    .unwrap();
+    let mut g = guest(10 * 48_000, 1.5, 0.0, 5, 1_000_000);
+    g.video = true;
+    add_guest(&root, "01 Genel plan", &g, &vec![0.2; 10 * 48_000]);
+    camera_json(&root.join("konuklar/01 Genel plan"), 1, G0, 90);
+    let report = merge(&root, &Options::default()).unwrap();
+    let labels: Vec<&str> = report.video.iter().map(|v| v.label.as_str()).collect();
+    assert_eq!(labels, ["Sen · yakın", "Genel plan", "Genel plan (2)"]);
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(xml.contains("lane=\"3\""), "{xml}");
+}
+
+#[test]
+fn video_report_has_offset_and_confidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    let report = merge(&root, &Options::default()).unwrap();
+    let deniz = report.video.iter().find(|v| v.person == "Deniz").unwrap();
+    assert!((deniz.offset_ms - 1500.0).abs() < 1.0, "{deniz:?}");
+    assert_eq!(deniz.confidence, Confidence::Yuksek);
+}
+
+#[test]
+fn unpromised_guest_video_is_ignored() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    let dir = root.join("konuklar/01 Deniz");
+    let mut m = SessionManifest::read(&dir).unwrap();
+    m.video = false;
+    m.write_atomic(&dir).unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(
+        report.video.iter().all(|v| v.person != "Deniz"),
+        "{:?}",
+        report.video
+    );
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|p| p
+                == "Deniz: bu kayıt için görüntü sözü verilmemişti; gelen görüntü yok sayıldı."),
+        "{:?}",
+        report.problems
+    );
+}
+
+#[test]
+fn unreadable_layout_is_reported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    fs::write(root.join("duzen.json"), "{bozuk").unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(
+        report.problems.iter().any(|p| p == "Stüdyo düzeni (duzen.json) okunamadı; kameralar düzensiz yerleştirildi."),
+        "{:?}",
+        report.problems
+    );
+}
