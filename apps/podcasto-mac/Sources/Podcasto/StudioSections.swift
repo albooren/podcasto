@@ -6,7 +6,7 @@ import SwiftUI
 struct LocalChannels: View {
     @ObservedObject var model: StudioModel
 
-    private var compact: Bool { model.labels.count > 4 }
+    let compact: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {

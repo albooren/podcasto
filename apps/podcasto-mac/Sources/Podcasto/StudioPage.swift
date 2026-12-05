@@ -9,6 +9,8 @@ struct StudioPage: View {
     @ObservedObject var room: RoomModel
     @ObservedObject var merge: MergeModel
     @ObservedObject var nav: NavigationModel
+    /// A guest session on this Mac has the camera.
+    var guestHoldsCamera = false
 
     var body: some View {
         ScrollView {
@@ -31,9 +33,10 @@ struct StudioPage: View {
                 }
                 HStack(alignment: .top, spacing: 20) {
                     VStack(alignment: .leading, spacing: 18) {
-                        LocalChannels(model: model)
+                        let compact = StripStyle.compact(people: model.labels.count + (room.isOpen ? room.guests.count : 0))
+                        LocalChannels(model: model, compact: compact)
                         if room.isOpen {
-                            GuestStrips(room: room, compact: model.labels.count + room.guests.count > 5)
+                            GuestStrips(room: room, compact: compact)
                         }
                         if model.isRecording {
                             HistoryCard(model: model)
@@ -47,7 +50,7 @@ struct StudioPage: View {
                     VStack(spacing: 14) {
                         InviteCard(room: room, studio: model, nav: nav)
                         if model.videoPreset != .off || model.isRecording {
-                            CameraTiles(model: model)
+                            CameraTiles(model: model, guestHoldsCamera: guestHoldsCamera)
                         } else {
                             VideoOffPanel(model: model)
                         }
@@ -90,6 +93,12 @@ private struct VideoOffPanel: View {
 /// The cameras before and during the take, with a button to hide them (remembered).
 private struct CameraTiles: View {
     @ObservedObject var model: StudioModel
+    let guestHoldsCamera: Bool
+
+    private var closedPreviewText: String {
+        if guestHoldsCamera { return "Kamera şu an konuk oturumunda; oturum bitince burada açılır" }
+        return model.previewShown ? "Kamera açılıyor…" : "Önizleme kapalı; Podcasto öne gelince açılır"
+    }
 
     var body: some View {
         if model.studioPreviewHidden {
@@ -102,7 +111,7 @@ private struct CameraTiles: View {
         } else if model.cameraTiles.isEmpty {
             // The camera is opening (or no camera records this take): keep the place.
             if !model.isRecording {
-                placeholder(systemImage: "video", text: model.previewShown ? "Kamera açılıyor…" : "Önizleme kapalı; Podcasto öne gelince açılır")
+                placeholder(systemImage: "video", text: closedPreviewText)
             }
         } else {
             VStack(spacing: 8) {
