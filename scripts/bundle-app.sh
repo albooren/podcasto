@@ -49,6 +49,10 @@ echo "==> Assembling ${APP}"
 rm -rf "${APP}"
 mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Helpers" "${APP}/Contents/Resources"
 cp "${BIN}" "${APP}/Contents/MacOS/${APP_NAME}"
+# Sparkle (automatic updates). ditto keeps the framework's Versions/ symlinks; the app
+# finds it through its @executable_path/../Frameworks rpath.
+mkdir -p "${APP}/Contents/Frameworks"
+ditto "$(dirname "${BIN}")/Sparkle.framework" "${APP}/Contents/Frameworks/Sparkle.framework"
 lipo -create -output "${APP}/Contents/Helpers/podcasto" "${BINS[@]}"
 sed "s/__VERSION__/${VERSION}/g" "${PKG}/Resources/Info.plist" > "${APP}/Contents/Info.plist"
 cp "${ROOT}/assets/icon/AppIcon.icns" "${APP}/Contents/Resources/AppIcon.icns"
@@ -59,10 +63,32 @@ require_archs "${APP}/Contents/Helpers/podcasto"
 
 echo "==> Signing with ${SIGN_IDENTITY} (hardened runtime, microphone and camera entitlements)"
 if [[ "${SIGN_TIMESTAMP:-0}" == "1" ]]; then TIMESTAMP="--timestamp"; else TIMESTAMP="--timestamp=none"; fi
-sign() { codesign --force --options runtime ${TIMESTAMP} --entitlements "${ENTITLEMENTS}" --sign "${SIGN_IDENTITY}" "$@"; }
-# Inside-out: the nested tool first, then the bundle.
+codesign_runtime() { codesign --force --options runtime ${TIMESTAMP} --sign "${SIGN_IDENTITY}" "$@"; }
+# Library validation lets the app load Sparkle.framework only when both carry the same
+# Team ID. Developer ID builds have one; ad-hoc builds have none, so this Mac's local
+# builds get disable-library-validation. Release builds (RELEASE_BUILD=1) never do.
+APP_ENTITLEMENTS="${ENTITLEMENTS}"
+if [[ "${RELEASE_BUILD:-0}" != "1" && "${SIGN_IDENTITY}" != "Developer ID Application:"* ]]; then
+    APP_ENTITLEMENTS="$(mktemp -d)/dev.entitlements"
+    cp "${ENTITLEMENTS}" "${APP_ENTITLEMENTS}"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "${APP_ENTITLEMENTS}"
+    echo "    local build: library validation disabled (never for Developer ID builds)"
+fi
+sign() { codesign_runtime --entitlements "${APP_ENTITLEMENTS}" "$@"; }
+# Inside-out, never --deep (it would strip the entitlements Sparkle's helpers ship with):
+# Sparkle's nested code, the command-line tool, then the bundle.
+SPARKLE="${APP}/Contents/Frameworks/Sparkle.framework"
+codesign_runtime "${SPARKLE}/Versions/B/XPCServices/Installer.xpc"
+codesign_runtime --preserve-metadata=entitlements "${SPARKLE}/Versions/B/XPCServices/Downloader.xpc"
+codesign_runtime "${SPARKLE}/Versions/B/Autoupdate"
+codesign_runtime "${SPARKLE}/Versions/B/Updater.app"
+codesign_runtime "${SPARKLE}"
 sign --identifier "${CLI_ID}" "${APP}/Contents/Helpers/podcasto"
 sign --identifier "${BUNDLE_ID}" "${APP}"
+if [[ "${RELEASE_BUILD:-0}" == "1" ]] && codesign -d --entitlements - "${APP}" 2>/dev/null | grep -q "disable-library-validation"; then
+    echo "error: a release build must not disable library validation" >&2
+    exit 1
+fi
 codesign --verify --deep --strict --verbose=2 "${APP}"
 codesign -d --entitlements - "${APP}" 2>/dev/null | grep -q "device.audio-input" \
     || { echo "error: microphone entitlement missing from the app" >&2; exit 1; }

@@ -5,6 +5,7 @@ import SwiftUI
 struct SettingsView: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var merge: MergeModel
+    @ObservedObject var updates: UpdateController
 
     var body: some View {
         Form {
@@ -48,6 +49,15 @@ struct SettingsView: View {
                 }
             }
             Text("Birleştirmenin yazdığı karisim.wav bu hedefe göre ayarlanır. Tek tek izlere dokunulmaz. Podcast platformları için -16 LUFS yaygındır, yayın için -23 LUFS.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            LabeledContent("Güncellemeler") {
+                HStack {
+                    Toggle("Otomatik indir ve kur", isOn: $updates.automaticallyUpdates)
+                    Button("Şimdi denetle") { updates.checkForUpdates() }
+                }
+            }
+            Text("Sürüm \(UpdateController.currentVersion). Yeni sürüm günde bir denetlenir, arka planda indirilir ve uygulamadan çıkınca kurulur. Kayıt, görüşme ya da birleştirme sürerken denetlenmez.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

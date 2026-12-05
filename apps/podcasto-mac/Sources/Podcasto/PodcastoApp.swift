@@ -9,6 +9,7 @@ struct PodcastoApp: App {
     @StateObject private var room = RoomModel()
     @StateObject private var join = JoinModel(sessionsRoot: FileManager.default.homeDirectoryForCurrentUser)
     @StateObject private var merge = MergeModel()
+    @StateObject private var updates = UpdateController()
 
     /// `PODCASTO_SYNTHETIC=2` records a test tone instead of a microphone (demos, testing).
     static var syntheticChannels: Int? {
@@ -23,11 +24,25 @@ struct PodcastoApp: App {
                     appDelegate.model = model
                     appDelegate.room = room
                     appDelegate.join = join
+                    // The models live as long as the app, so the closure may hold them.
+                    let (studio, room, join, merge) = (model, room, join, merge)
+                    updates.activity = {
+                        UpdatePolicy.Activity(
+                            recording: studio.isRecording,
+                            guestSession: UpdatePolicy.isGuestSession(join.phase),
+                            roomOpen: room.isOpen,
+                            transfersPending: room.hasPendingTransfers || join.hasPendingTransfer,
+                            merging: merge.isRunning
+                        )
+                    }
                 }
                 .background(OpenJoinBridge(delegate: appDelegate))
         }
         .windowStyle(.hiddenTitleBar)
         .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Güncellemeleri denetle…") { updates.checkForUpdates() }
+            }
             CommandGroup(replacing: .newItem) {
                 OpenJoinButton()
             }
@@ -46,7 +61,7 @@ struct PodcastoApp: App {
         .windowResizability(.contentSize)
 
         Settings {
-            SettingsView(model: model, merge: merge)
+            SettingsView(model: model, merge: merge, updates: updates)
         }
     }
 }
