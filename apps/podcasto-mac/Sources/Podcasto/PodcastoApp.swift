@@ -22,11 +22,13 @@ struct PodcastoApp: App {
         Window("Podcasto", id: "studio") {
             MainView(model: model, room: room, join: join, merge: merge, nav: nav, recordings: recordings)
                 .frame(minWidth: 1000, minHeight: 600)
+                .background(OpenMainWindowBridge(delegate: appDelegate))
                 .onAppear {
                     appDelegate.model = model
                     appDelegate.room = room
                     appDelegate.join = join
                     appDelegate.nav = nav
+                    appDelegate.startPolling(studio: model, room: room, join: join)
                     appDelegate.openPendingLink()
                     // The models live as long as the app, so the closure may hold them.
                     let (studio, room, join, merge) = (model, room, join, merge)
@@ -47,8 +49,7 @@ struct PodcastoApp: App {
                 Button("Güncellemeleri denetle…") { updates.checkForUpdates() }
             }
             CommandGroup(replacing: .newItem) {
-                Button("Davete katıl…") { nav.page = .join }
-                    .keyboardShortcut("j", modifiers: .command)
+                OpenJoinPageButton(nav: nav)
             }
             CommandMenu("Kayıt") {
                 Button("İşaret ekle") { model.addMarker() }
@@ -62,6 +63,30 @@ struct PodcastoApp: App {
         Settings {
             SettingsView(model: model, merge: merge, updates: updates)
         }
+    }
+}
+
+/// ⌘J: the join page, reopening the window if it was closed.
+private struct OpenJoinPageButton: View {
+    let nav: NavigationModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Davete katıl…") {
+            nav.page = .join
+            openWindow(id: "studio")
+        }
+        .keyboardShortcut("j", modifiers: .command)
+    }
+}
+
+/// Gives the app delegate a way to reopen the main window when a link arrives.
+private struct OpenMainWindowBridge: View {
+    let delegate: AppDelegate
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Color.clear.onAppear { delegate.openMainWindow = { openWindow(id: "studio") } }
     }
 }
 
@@ -81,14 +106,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var room: RoomModel?
     weak var join: JoinModel?
     weak var nav: NavigationModel?
+    /// Reopens the main window after it was closed.
+    var openMainWindow: (() -> Void)?
     /// A link that arrived before the window was ready.
     private var pendingLink: String?
+    private var polling: Task<Void, Never>?
+
+    /// Polls the recorder, the room and the guest session for as long as the app runs, so
+    /// they keep going with the window closed or on any page.
+    func startPolling(studio: StudioModel, room: RoomModel, join: JoinModel) {
+        guard polling == nil else { return }
+        polling = Task {
+            while !Task.isCancelled {
+                if studio.isRecording { studio.tick(now: Date()) }
+                if room.isOpen { room.tick(now: Date()) }
+                join.tick()
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
 
     /// `podcasto://join?…` links (clicked in a browser, Messages, …).
     func application(_ application: NSApplication, open urls: [URL]) {
         guard let url = urls.first(where: { $0.scheme == "podcasto" }) else { return }
         pendingLink = url.absoluteString
         openPendingLink()
+        openMainWindow?()
         NSApp.activate()
     }
 

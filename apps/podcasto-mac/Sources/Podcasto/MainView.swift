@@ -3,8 +3,8 @@ import AVFoundation
 import PodcastoKit
 import SwiftUI
 
-/// The main window: sidebar, the recording header and the chosen page. It also drives the
-/// recorder, the room and the guest session, so they keep running whatever page is open.
+/// The main window: sidebar, the recording header and the chosen page. The recorder, the
+/// room and the guest session are polled by `AppDelegate`, so they run on every page.
 struct MainView: View {
     @ObservedObject var model: StudioModel
     @ObservedObject var room: RoomModel
@@ -43,18 +43,7 @@ struct MainView: View {
         .onChange(of: model.isRecording) { _, _ in refreshRecordings() }
         .onChange(of: model.interrupted) { _, _ in refreshRecordings() }
         .onChange(of: model.sessionsRoot) { _, _ in refreshRecordings() }
-        .task(id: model.isRecording) {
-            while model.isRecording, !Task.isCancelled {
-                model.tick(now: Date())
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
-        .task(id: room.isOpen) {
-            while room.isOpen, !Task.isCancelled {
-                room.tick(now: Date())
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-        }
+        .onChange(of: join.recordingElapsed == nil) { _, _ in refreshRecordings() }
         .alert("Kayıtların henüz host'a ulaşmadı", isPresented: $join.confirmLeave) {
             Button("Kal", role: .cancel) {}
             Button("Yine de ayrıl", role: .destructive) { join.leave(force: true) }
@@ -66,13 +55,6 @@ struct MainView: View {
             Button("Sil", role: .destructive) { Task { await join.resolveVideo(delete: true) } }
         } message: {
             Text("Bu bölümde o ana kadar kaydedilen görüntün ne olsun? Saklarsan host'a gönderilir; silersen bu Mac'ten silinir ve gönderilmez. Sesin her durumda kaydediliyor.")
-        }
-        .task {
-            // The guest session (and the green room's meter) is polled on every page.
-            while !Task.isCancelled {
-                join.tick()
-                try? await Task.sleep(for: .milliseconds(50))
-            }
         }
     }
 
@@ -96,7 +78,10 @@ struct MainView: View {
     }
 
     private func refreshRecordings() {
-        recordings.refresh(root: model.sessionsRoot, recording: model.isRecording ? model.sessionDir : nil)
+        // The host's take and the guest's take in a call are both still being written.
+        let host = model.isRecording ? model.sessionDir : nil
+        let guest = join.recordingElapsed != nil ? join.recordingDir : nil
+        recordings.refresh(root: model.sessionsRoot, recording: [host, guest].compactMap { $0 })
     }
 }
 

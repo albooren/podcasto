@@ -37,7 +37,7 @@ final class RecordingsModelTests: XCTestCase {
         engine.sessions = [info("eski", .finished, at: 1), info("yeni", .finished, at: 3),
                            info("bozuk", .failed, at: 2), info("yarım", .recording, at: 0)]
         let model = RecordingsModel(engine: engine, isMerged: { $0.lastPathComponent == "yeni" })
-        model.refresh(root: URL(fileURLWithPath: "/r"), recording: nil)
+        model.refresh(root: URL(fileURLWithPath: "/r"), recording: [])
         XCTAssertEqual(model.rows.map(\.info.title), ["yeni", "bozuk", "eski", "yarım"])
         XCTAssertEqual(model.rows.map(\.status), [.merged, .failed, .finished, .interrupted])
         XCTAssertEqual(model.rows.first?.duration, "00:01:01")
@@ -49,9 +49,20 @@ final class RecordingsModelTests: XCTestCase {
         let engine = FakeEngine()
         engine.sessions = [info("şimdi", .recording, at: 5), info("yarım", .recording, at: 1)]
         let model = RecordingsModel(engine: engine, isMerged: { _ in false })
-        model.refresh(root: URL(fileURLWithPath: "/r"), recording: URL(fileURLWithPath: "/r/şimdi"))
+        model.refresh(root: URL(fileURLWithPath: "/r"), recording: [URL(fileURLWithPath: "/r/şimdi")])
         XCTAssertEqual(model.rows.map(\.status), [.recordingNow, .interrupted])
         XCTAssertEqual(model.rows.first?.status.title, "Kaydediliyor")
+        XCTAssertEqual(model.attentionCount, 1)
+    }
+
+    func testGuestTakeInCallIsNotInterrupted() {
+        let engine = FakeEngine()
+        engine.sessions = [info("host", .recording, at: 5), info("Bölüm (konuk)", .recording, at: 4),
+                           info("yarım", .recording, at: 1)]
+        let model = RecordingsModel(engine: engine, isMerged: { _ in false })
+        model.refresh(root: URL(fileURLWithPath: "/r"),
+                      recording: [URL(fileURLWithPath: "/r/host"), URL(fileURLWithPath: "/r/Bölüm (konuk)/")])
+        XCTAssertEqual(model.rows.map(\.status), [.recordingNow, .recordingNow, .interrupted])
         XCTAssertEqual(model.attentionCount, 1)
     }
 
@@ -59,7 +70,7 @@ final class RecordingsModelTests: XCTestCase {
         let engine = FakeEngine()
         engine.sessions = [info("a", .recording, at: 1), info("b", .recording, at: 2), info("c", .finished, at: 3)]
         let model = RecordingsModel(engine: engine, isMerged: { _ in false })
-        model.refresh(root: URL(fileURLWithPath: "/r"), recording: nil)
+        model.refresh(root: URL(fileURLWithPath: "/r"), recording: [])
         XCTAssertEqual(model.attentionCount, 2)
     }
 
@@ -67,7 +78,7 @@ final class RecordingsModelTests: XCTestCase {
         let engine = FakeEngine()
         engine.scanError = "izin yok"
         let model = RecordingsModel(engine: engine, isMerged: { _ in false })
-        model.refresh(root: URL(fileURLWithPath: "/r"), recording: nil)
+        model.refresh(root: URL(fileURLWithPath: "/r"), recording: [])
         XCTAssertEqual(model.errorMessage, "izin yok")
         XCTAssertEqual(model.rows, [])
     }

@@ -52,10 +52,11 @@ public final class RecordingsModel: ObservableObject {
     /// Takes that need the user (interrupted ones to repair).
     public var attentionCount: Int { rows.filter { $0.status == .interrupted }.count }
 
-    /// Rescans `root`. `recording` is the take being recorded now, which is never "interrupted".
-    public func refresh(root: URL, recording: URL?) {
+    /// Rescans `root`. `recording` are the takes being recorded now (the host's, the guest's),
+    /// which are never "interrupted".
+    public func refresh(root: URL, recording: [URL]) {
         do {
-            let current = recording?.standardizedFileURL.path
+            let current = Set(recording.map(\.standardizedFileURL.path))
             rows = try engine.scanSessions(root: root)
                 .sorted { $0.startedAtUnixMs > $1.startedAtUnixMs }
                 .map { info in
@@ -70,9 +71,9 @@ public final class RecordingsModel: ObservableObject {
         }
     }
 
-    private func status(_ info: SessionInfo, dir: URL, current: String?) -> RecordingRow.Status {
+    private func status(_ info: SessionInfo, dir: URL, current: Set<String>) -> RecordingRow.Status {
         switch info.state {
-        case .recording: dir.standardizedFileURL.path == current ? .recordingNow : .interrupted
+        case .recording: current.contains(dir.standardizedFileURL.path) ? .recordingNow : .interrupted
         case .failed: .failed
         case .finished: isMerged(dir) ? .merged : .finished
         }

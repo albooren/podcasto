@@ -45,6 +45,16 @@ final class MergeModelTests: XCTestCase {
         XCTAssertEqual(model.loudnessText, "Karışım: -16,0 LUFS, tepe -2,5 dBTP")
     }
 
+    func testStateBelongsToTheMergedTake() async {
+        api.result = .failure(EngineError.engine("x"))
+        let x = URL(fileURLWithPath: "/tmp/x"), y = URL(fileURLWithPath: "/tmp/y")
+        await model.run(dir: x)
+        XCTAssertEqual(model.state(for: x), .failed("x"))
+        XCTAssertEqual(model.state(for: URL(fileURLWithPath: "/tmp/x/")), .failed("x"))
+        XCTAssertEqual(model.state(for: y), .idle)
+        XCTAssertTrue(model.lines(for: y).isEmpty)
+    }
+
     func testFailureShowsMessage() async {
         api.result = .failure(EngineError.engine("Oturum hâlâ kayıtta"))
         await model.run(dir: URL(fileURLWithPath: "/tmp/s"))

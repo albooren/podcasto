@@ -34,6 +34,11 @@ struct RecordingsPage: View {
             if let message = recordings.errorMessage {
                 Text(message).foregroundStyle(Theme.warn)
             }
+            if let message = model.errorMessage {
+                MessageRow(text: message, color: Theme.warn, systemImage: "exclamationmark.triangle.fill") {
+                    model.errorMessage = nil
+                }
+            }
             if let notice = model.notice {
                 MessageRow(text: notice, color: Theme.ok, systemImage: "checkmark.circle.fill", dismiss: nil)
             }
@@ -55,6 +60,7 @@ struct RecordingsPage: View {
                     .onChange(of: merge.isRunning) { _, running in if !running { refresh() } }
             }
         }
+        .onAppear(perform: refresh)
     }
 
     private func rowView(_ row: RecordingRow) -> some View {
@@ -76,11 +82,15 @@ struct RecordingsPage: View {
         HStack(spacing: 6) {
             switch row.status {
             case .interrupted:
-                Button("Onar") { model.repair(row.info) }
+                Button("Onar") {
+                    model.repair(row.info)
+                    refresh()
+                }
+                .disabled(model.isRecording)
             case .finished:
-                Button("Birleştir") { merging = row.id }
+                Button("Birleştir") { merging = row.id }.disabled(model.isRecording)
             case .merged:
-                Button("Yeniden birleştir") { merging = row.id }
+                Button("Yeniden birleştir") { merging = row.id }.disabled(model.isRecording)
             case .recordingNow, .failed:
                 EmptyView()
             }
@@ -92,7 +102,7 @@ struct RecordingsPage: View {
             .help("Finder'da göster")
             .accessibilityLabel("Finder'da göster")
         }
-        .disabled(model.isRecording && row.status == .recordingNow)
+        .help(model.isRecording ? "Kayıt sürerken onarma ve birleştirme kapalı." : "")
     }
 
     private func color(_ status: RecordingRow.Status) -> Color {
