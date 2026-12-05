@@ -80,11 +80,16 @@ impl SessionManifest {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests_support {
     use super::*;
-    use crate::tracks::tests::{specs, temp_dir};
+    use crate::tracks::tests::specs;
 
-    fn sample() -> SessionManifest {
+    /// A plausible two-track manifest in `state`, for tests.
+    pub(crate) fn manifest_with(state: SessionState) -> SessionManifest {
+        SessionManifest { state, ..sample() }
+    }
+
+    pub(crate) fn sample() -> SessionManifest {
         SessionManifest {
             format_version: 1,
             title: None,
@@ -103,6 +108,13 @@ mod tests {
             stop_reason: None,
         }
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tests_support::sample;
+    use super::*;
+    use crate::tracks::tests::temp_dir;
 
     #[test]
     fn round_trips_through_disk() {

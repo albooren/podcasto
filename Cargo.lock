@@ -823,6 +823,7 @@ version = "0.1.0"
 dependencies = [
  "cpal",
  "hound",
+ "libc",
  "mach2 0.8.0",
  "objc2-av-foundation",
  "rtrb",
