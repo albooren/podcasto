@@ -22,7 +22,8 @@ public protocol VideoRecorderAPI: AnyObject {
     /// Records into `dir` (opening the camera if needed). On failure `video.json` is
     /// written with the reason, so a take that promised video still says what happened.
     func start(dir: URL, preset: VideoPreset, cameraID: String?) async -> VideoStartOutcome
-    func stop() async
+    /// Ends the take's video; the final `video.json` (nil if none was recording).
+    func stop() async -> VideoManifest?
     func fail(reason: String) async
     func withdraw(atNs: UInt64) async
     func resolveWithdrawal(delete: Bool) async
@@ -72,6 +73,9 @@ public final class CameraRecorder: VideoRecorderAPI {
             guard let capture, let settings = capture.settings, let writer = capture.startRecording(dir: dir) else {
                 throw VideoCaptureError.noCamera
             }
+            writer.onStopped = { [weak self] reason in
+                Task { @MainActor in self?.onFailure?(reason) }
+            }
             self.writer = writer
             return .recording(settings)
         } catch {
@@ -83,11 +87,11 @@ public final class CameraRecorder: VideoRecorderAPI {
         }
     }
 
-    public func stop() async {
+    public func stop() async -> VideoManifest? {
         _ = capture?.detachWriter()
-        guard let writer else { return }
+        guard let writer else { return nil }
         self.writer = nil
-        _ = await writer.finish()
+        return await writer.finish()
     }
 
     public func fail(reason: String) async {

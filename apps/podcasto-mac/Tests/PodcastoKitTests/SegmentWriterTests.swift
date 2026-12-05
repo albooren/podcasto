@@ -145,4 +145,31 @@ final class SegmentWriterTests: XCTestCase {
         XCTAssertEqual(VideoPreset.hd1080.bytesPerHour, 4_500_000_000)
         XCTAssertEqual(VideoPreset.off.bytesPerHour, 0)
     }
+
+    func testLowDiskStopsOnlyTheVideoAndSaysSo() async throws {
+        let stopped = expectation(description: "stopped")
+        let w = SegmentWriter(dir: dir, settings: settings, segmentSeconds: 1, realTime: false,
+                              toContinuousNs: { UInt64(($0.seconds * 1e9).rounded()) },
+                              freeBytes: { 100_000_000 })
+        w.onStopped = { reason in
+            XCTAssertEqual(reason, SegmentWriter.lowDiskReason)
+            stopped.fulfill()
+        }
+        for i in 0..<10 { w.append(syntheticFrame(i)) }
+        await fulfillment(of: [stopped], timeout: 5)
+        let m = await w.finish()
+        XCTAssertEqual(m.state, "stopped")
+        XCTAssertEqual(m.reason, SegmentWriter.lowDiskReason)
+        XCTAssertTrue(m.segments.isEmpty)
+    }
+
+    func testEnoughDiskKeepsRecording() async {
+        let w = SegmentWriter(dir: dir, settings: settings, segmentSeconds: 1, realTime: false,
+                              toContinuousNs: { UInt64(($0.seconds * 1e9).rounded()) },
+                              freeBytes: { 50_000_000_000 })
+        w.onStopped = { reason in XCTFail(reason) }
+        for i in 0..<45 { w.append(syntheticFrame(i)) }
+        let m = await w.finish()
+        XCTAssertEqual(m.state, "finished")
+    }
 }

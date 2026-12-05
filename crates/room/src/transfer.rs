@@ -126,9 +126,10 @@ struct SegmentName {
 }
 
 impl VideoManifest {
-    /// The writer is done with it: nothing more will be added.
+    /// The writer is done with it and the guest has settled what to keep: nothing more
+    /// will be added or deleted. `withdrawing` waits for the guest's keep/delete answer.
     fn is_final(&self) -> bool {
-        !self.state.is_empty() && self.state != "recording"
+        !self.state.is_empty() && self.state != "recording" && self.state != "withdrawing"
     }
 }
 
@@ -515,8 +516,9 @@ impl Outbox {
 
     /// Files to work on now, in order. Every track is verified by the host before
     /// `session.json` goes, so the host never sees a finished manifest before the tracks
-    /// it names. Video segments follow the manifest (only when allowed), and `video.json`
-    /// goes last, once final and every segment it lists is verified.
+    /// it names. Video segments follow the manifest (only when allowed, and only the ones a
+    /// final `video.json` lists, so footage the guest may still delete never leaves), and
+    /// `video.json` goes last, once every segment it lists is verified.
     fn sendable(&self) -> Vec<String> {
         let files = self.files();
         let (video, audio): (Vec<String>, Vec<String>) =
@@ -532,17 +534,22 @@ impl Outbox {
         if !(self.finished && self.allow_video && self.done.contains(MANIFEST)) {
             return out;
         }
-        let segments: Vec<String> = video
-            .iter()
-            .filter(|f| f.as_str() != VIDEO_MANIFEST)
-            .cloned()
+        let Some(manifest) = self
+            .video_manifest()
+            .filter(|v| v.is_final() && video.iter().any(|f| f == VIDEO_MANIFEST))
+        else {
+            return out;
+        };
+        let listed: Vec<String> = video
+            .into_iter()
+            .filter(|f| f != VIDEO_MANIFEST && manifest.segments.iter().any(|s| &s.file == f))
             .collect();
-        let manifest_ready = video.iter().any(|f| f == VIDEO_MANIFEST)
-            && self.video_manifest().is_some_and(|v| {
-                v.is_final() && v.segments.iter().all(|s| self.done.contains(&s.file))
-            });
-        out.extend(segments);
-        if manifest_ready {
+        let ready = manifest
+            .segments
+            .iter()
+            .all(|s| self.done.contains(&s.file));
+        out.extend(listed);
+        if ready {
             out.push(VIDEO_MANIFEST.to_string());
         }
         out

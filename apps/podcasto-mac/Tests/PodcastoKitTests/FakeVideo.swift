@@ -25,7 +25,12 @@ final class FakeVideo: VideoRecorderAPI {
         return outcome
     }
 
-    func stop() async { calls.append("stop") }
+    var stopResult: VideoManifest?
+    func stop() async -> VideoManifest? {
+        calls.append("stop")
+        return stopResult
+    }
+
     func fail(reason: String) async { calls.append("fail \(reason)") }
     func withdraw(atNs: UInt64) async { calls.append("withdraw") }
     func resolveWithdrawal(delete: Bool) async { calls.append("resolve \(delete)") }

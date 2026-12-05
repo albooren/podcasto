@@ -498,8 +498,12 @@ fn video_json_still_being_written_is_not_sent() {
     let order = drain(&mut out);
     assert!(!order.contains(&"video.json".to_string()), "{order:?}");
     assert!(!out.all_done());
+    assert!(!order.iter().any(|f| f.ends_with(".mov")), "{order:?}");
     fs::write(tmp.path().join("video.json"), VIDEO_DONE).unwrap();
-    assert_eq!(drain(&mut out), ["video.json"]);
+    assert_eq!(
+        drain(&mut out),
+        ["video-01-000.mov", "video-01-001.mov", "video.json"]
+    );
     assert!(out.all_done());
 }
 
@@ -566,4 +570,48 @@ fn video_segments_have_no_header_zone_and_a_bigger_limit() {
             .and_then(|_| inbox.finish("video-01-001.mov", &[], 9 << 30, [0; 32])),
         Err(Refusal::TooLarge)
     ));
+}
+
+#[test]
+fn video_is_held_while_the_guest_decides_about_a_withdrawal() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(
+        tmp.path(),
+        br#"{"state":"withdrawing","segments":[{"file":"video-01-000.mov"},{"file":"video-01-001.mov"}]}"#,
+    );
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    assert_eq!(drain(&mut out), ["track-01-a.wav", "session.json"]);
+    // Sil: the segments are deleted and the manifest says so.
+    fs::remove_file(tmp.path().join("video-01-000.mov")).unwrap();
+    fs::remove_file(tmp.path().join("video-01-001.mov")).unwrap();
+    fs::write(
+        tmp.path().join("video.json"),
+        br#"{"state":"withdrawn","segments":[],"deleted_segments":2}"#,
+    )
+    .unwrap();
+    assert_eq!(drain(&mut out), ["video.json"]);
+    assert!(out.all_done());
+}
+
+#[test]
+fn only_segments_the_final_manifest_lists_are_sent() {
+    let tmp = tempfile::tempdir().unwrap();
+    video_take(
+        tmp.path(),
+        br#"{"state":"finished","segments":[{"file":"video-01-001.mov"}]}"#,
+    );
+    let mut out = Outbox::new(tmp.path().to_path_buf());
+    out.set_finished();
+    out.set_allow_video(true);
+    assert_eq!(
+        drain(&mut out),
+        [
+            "track-01-a.wav",
+            "session.json",
+            "video-01-001.mov",
+            "video.json"
+        ]
+    );
 }

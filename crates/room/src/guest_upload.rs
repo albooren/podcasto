@@ -479,6 +479,11 @@ mod tests {
         std::fs::write(dir.join("track-01-a.wav"), vec![7u8; 1128]).unwrap();
         std::fs::write(dir.join("session.json"), br#"{"video":true}"#).unwrap();
         std::fs::write(dir.join("video-01-000.mov"), vec![1u8; 1000]).unwrap();
+        std::fs::write(
+            dir.join("video.json"),
+            br#"{"state":"finished","segments":[{"file":"video-01-000.mov"}]}"#,
+        )
+        .unwrap();
     }
 
     /// Runs one upload to the point where only video is left, acking as the host would.

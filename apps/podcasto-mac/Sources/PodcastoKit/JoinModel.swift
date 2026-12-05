@@ -146,9 +146,16 @@ public final class JoinModel: ObservableObject {
             if askVideoDecision { return }
             guard videoRecording else { return }
             videoRecording = false
-            await video.stop()
-            videoText = "Görüntün kaydedildi; ses gönderildikten sonra host'a gidecek."
-            reportVideo("kaydedildi")
+            let manifest = await video.stop()
+            video.closePreview()
+            if let manifest, manifest.state == "stopped" {
+                let reason = manifest.reason ?? "bilinmeyen neden"
+                videoText = "Görüntü kaydı durdu: \(reason)"
+                reportVideo("durdu: \(reason)")
+            } else {
+                videoText = "Görüntün kaydedildi; ses gönderildikten sonra host'a gidecek."
+                reportVideo("kaydedildi")
+            }
         }
     }
 
@@ -159,6 +166,7 @@ public final class JoinModel: ObservableObject {
             guard let self, videoRecording else { return }
             videoRecording = false
             await video.fail(reason: reason)
+            video.closePreview()
             videoText = "Görüntü kaydı durdu: \(reason)"
             reportVideo("durdu: \(reason)")
         }
@@ -297,14 +305,29 @@ public final class JoinModel: ObservableObject {
         reconnecting = false
         muted = false
         consent = false
+        videoConsent = false
         transfer = nil
         hasPendingTransfer = false
         videoText = nil
         startPreview()
     }
 
+    /// Waits until the take's video is closed and renamed (call before quitting).
+    public func settleVideo() async {
+        await videoTask?.value
+    }
+
     private func end(_ message: String) {
         stopVideo()
+        let previous = videoTask
+        videoTask = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            // Leaving with the keep/delete question open keeps the video, as a finished
+            // take would; then the camera goes off.
+            if askVideoDecision { await resolveVideo(delete: false) }
+            video.closePreview()
+        }
         audio?.stop()
         audio = nil
         room?.close()

@@ -551,3 +551,64 @@ fn video_starting_before_the_take_is_trimmed() {
         "{xml}"
     );
 }
+
+#[test]
+fn video_awaiting_the_guests_keep_or_delete_answer_is_left_out() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    video_json(&root.join("konuklar/01 Deniz"), G0, 150, "withdrawing");
+    let report = merge(&root, &Options::default()).unwrap();
+    assert!(
+        report.video.iter().all(|v| v.person != "Deniz"),
+        "{:?}",
+        report.video
+    );
+    assert!(
+        report.problems.iter().any(|p| p
+            == "Deniz: görüntüyü saklama ya da silme kararı verilmemiş; zaman çizgisine girmedi."),
+        "{:?}",
+        report.problems
+    );
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(!xml.contains("Deniz/video-01-000.mov"), "{xml}");
+}
+
+#[test]
+fn dropped_frames_do_not_shorten_a_clip() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    // 60 frames written over 3 s (30 dropped): the clip still spans 3 s.
+    let json = serde_json::json!({
+        "camera": "C", "width": 1920, "height": 1080, "fps": 30.0, "state": "finished",
+        "segments": [{ "file": "video-01-000.mov", "first_frame_ns": T0 + 2_000_000_000u64,
+                       "last_frame_ns": T0 + 2_000_000_000u64 + 89 * 33_333_333, "frames": 60, "dropped": 30 }]
+    });
+    fs::write(root.join("video.json"), serde_json::to_vec(&json).unwrap()).unwrap();
+    merge(&root, &Options::default()).unwrap();
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(
+        xml.contains("offset=\"60/30s\" name=\"Sen video-01-000.mov\" duration=\"90/30s\""),
+        "{xml}"
+    );
+}
+
+#[test]
+fn absurd_fps_does_not_set_the_grid() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    video_take(&root);
+    let path = root.join("video.json");
+    let text = fs::read_to_string(&path)
+        .unwrap()
+        .replace("30.0", "1000000000.0");
+    fs::write(&path, text).unwrap();
+    merge(&root, &Options::default()).unwrap();
+    let xml = fs::read_to_string(root.join("teslim/proje.fcpxml")).unwrap();
+    assert!(
+        xml.contains("frameDuration=\"1/120s\"") || xml.contains("frameDuration=\"1/30s\""),
+        "{xml}"
+    );
+    assert!(!xml.contains("1000000000"), "{xml}");
+}

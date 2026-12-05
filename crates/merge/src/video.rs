@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 use crate::align::{Placement, frame_at};
 
 pub const VIDEO_MANIFEST: &str = "video.json";
+/// Highest frame rate taken from a `video.json` (it sets the timeline's grid).
+const MAX_FPS: f64 = 120.0;
 
 /// What the merge reads from `video.json` (written by the app's segment writer).
 #[derive(Debug, Clone, Deserialize)]
@@ -112,12 +114,22 @@ pub fn place_person(
             .unwrap_or_else(|| "kayıt düzgün kapanmamış".into());
         problems.push(format!("{person}: görüntü kaydı yok ya da yarım: {why}"));
     }
+    if video.state == "withdrawing" {
+        problems.push(format!(
+            "{person}: görüntüyü saklama ya da silme kararı verilmemiş; zaman çizgisine girmedi."
+        ));
+        return None;
+    }
     if video.state == "withdrawn" {
         problems.push(format!(
             "{person}: görüntü kaydını kayıt sırasında kapattı."
         ));
     }
-    let fps = if video.fps > 0.0 { video.fps } else { 30.0 };
+    let fps = if video.fps.is_finite() && video.fps >= 1.0 {
+        video.fps.min(MAX_FPS)
+    } else {
+        30.0
+    };
     let mut clips = Vec::new();
     for s in &video.segments {
         if !is_segment_name(&s.file) {
@@ -139,11 +151,16 @@ pub fn place_person(
             return None;
         };
         let host_frame = placement.offset_frames + placement.ratio * own_frame;
+        // The span from first to last frame, so dropped frames do not shorten the clip.
+        let span_s = frame_at(audio, s.last_frame_ns)
+            .filter(|_| s.last_frame_ns > s.first_frame_ns)
+            .map(|last| placement.ratio * (last - own_frame) / f64::from(SAMPLE_RATE) + 1.0 / fps)
+            .unwrap_or(s.frames as f64 / fps);
         clips.push(Clip {
             person: person.to_string(),
             path: file,
             start_s: host_frame / f64::from(SAMPLE_RATE),
-            duration_s: s.frames as f64 / fps,
+            duration_s: span_s,
             width: video.width,
             height: video.height,
             fps,

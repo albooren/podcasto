@@ -24,6 +24,9 @@ public final class SegmentWriter: @unchecked Sendable {
 
     /// At most this many segments per take (`video-NN-000` … `-999`).
     static let maxSegments = 1000
+    /// Video stops below this much free disk, well before the audio could run out.
+    static let minFreeBytes: Int64 = 2 << 30
+    public static let lowDiskReason = "Diskte yer azaldı; görüntü durdu, ses kaydı sürüyor."
 
     private let queue = DispatchQueue(label: "podcasto.video.segments")
     private let closing = DispatchGroup()
@@ -37,11 +40,26 @@ public final class SegmentWriter: @unchecked Sendable {
     private var current: Open?
     private var nextIndex = 0
     private var accepting = true
+    private let freeBytes: @Sendable () -> Int64?
+    private var framesSinceDiskCheck = 0
+    private var stoppedHandler: (@Sendable (String) -> Void)?
+
+    /// Called (off the main thread) when video stops on its own: encoder or file error,
+    /// low disk, segment limit. Not called for `finish`, `fail` or a withdrawal.
+    public var onStopped: (@Sendable (String) -> Void)? {
+        get { queue.sync { stoppedHandler } }
+        set { queue.sync { stoppedHandler = newValue } }
+    }
 
     /// `realTime: false` waits for the encoder instead of dropping a frame (tests).
     public init(dir: URL, camera: Int = 1, settings: VideoSettings, segmentSeconds: Double = 300,
                 realTime: Bool = true,
-                toContinuousNs: @escaping @Sendable (CMTime) -> UInt64 = HostClock.continuousNs) {
+                toContinuousNs: @escaping @Sendable (CMTime) -> UInt64 = HostClock.continuousNs,
+                freeBytes: (@Sendable () -> Int64?)? = nil) {
+        self.freeBytes = freeBytes ?? { [dir] in
+            let values = try? dir.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+            return values?.volumeAvailableCapacityForImportantUsage
+        }
         self.dir = dir
         self.camera = camera
         self.settings = settings
@@ -69,6 +87,14 @@ public final class SegmentWriter: @unchecked Sendable {
                 close(open)
                 current = nil
             }
+            framesSinceDiskCheck += 1
+            if current == nil || framesSinceDiskCheck >= max(1, Int(settings.fps)) {
+                framesSinceDiskCheck = 0
+                if let free = freeBytes(), free < Self.minFreeBytes {
+                    stopLocked(reason: Self.lowDiskReason, notify: true)
+                    return
+                }
+            }
             if current == nil {
                 guard let opened = openSegment(at: pts) else { return }
                 current = opened
@@ -84,7 +110,8 @@ public final class SegmentWriter: @unchecked Sendable {
                 return
             }
             guard open.input.append(sample) else {
-                stopLocked(reason: "Görüntü kaydı durdu: \(open.writer.error?.localizedDescription ?? "kodlayıcı hatası").")
+                stopLocked(reason: "Kodlayıcı hatası: \(open.writer.error?.localizedDescription ?? "bilinmeyen hata").",
+                           notify: true)
                 return
             }
             if open.frames == 0 { open.firstNs = toContinuousNs(pts) }
@@ -177,8 +204,12 @@ public final class SegmentWriter: @unchecked Sendable {
 
     // MARK: - On `queue`
 
-    private func stopLocked(reason: String) {
+    private func stopLocked(reason: String, notify: Bool = false) {
+        let wasAccepting = accepting
         accepting = false
+        if notify, wasAccepting, let handler = stoppedHandler {
+            DispatchQueue.global().async { handler(reason) }
+        }
         if let open = current {
             if open.writer.status == .failed {
                 open.writer.cancelWriting()
@@ -202,7 +233,7 @@ public final class SegmentWriter: @unchecked Sendable {
 
     private func openSegment(at pts: CMTime) -> Open? {
         guard nextIndex < Self.maxSegments else {
-            stopLocked(reason: "Görüntü kaydı en fazla \(Self.maxSegments) bölüm olabilir.")
+            stopLocked(reason: "Görüntü kaydı en fazla \(Self.maxSegments) bölüm olabilir.", notify: true)
             return nil
         }
         let index = nextIndex
@@ -224,18 +255,19 @@ public final class SegmentWriter: @unchecked Sendable {
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: output)
             input.expectsMediaDataInRealTime = realTime
             guard writer.canAdd(input) else {
-                stopLocked(reason: "Görüntü kodlayıcısı bu ayarları kabul etmedi.")
+                stopLocked(reason: "Görüntü kodlayıcısı bu ayarları kabul etmedi.", notify: true)
                 return nil
             }
             writer.add(input)
             guard writer.startWriting() else {
-                stopLocked(reason: "Görüntü dosyası açılamadı: \(writer.error?.localizedDescription ?? "bilinmeyen hata").")
+                stopLocked(reason: "Görüntü dosyası açılamadı: \(writer.error?.localizedDescription ?? "bilinmeyen hata").",
+                           notify: true)
                 return nil
             }
             writer.startSession(atSourceTime: pts)
             return Open(writer: writer, input: input, index: index, part: part, startPTS: pts)
         } catch {
-            stopLocked(reason: "Görüntü dosyası açılamadı: \(error.localizedDescription).")
+            stopLocked(reason: "Görüntü dosyası açılamadı: \(error.localizedDescription).", notify: true)
             return nil
         }
     }

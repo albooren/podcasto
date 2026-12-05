@@ -249,6 +249,11 @@ public final class StudioModel: ObservableObject {
 
     // MARK: Video
 
+    /// Waits until the take's video is closed and renamed (call before quitting).
+    public func settleVideo() async {
+        await videoTask?.value
+    }
+
     private func startVideo(dir: URL) {
         let (preset, camera) = (videoPreset, cameraID)
         let previous = videoTask
@@ -270,9 +275,14 @@ public final class StudioModel: ObservableObject {
         videoTask = Task { [weak self] in
             await previous?.value
             guard let self, videoBytesPerSecond > 0 else { return }
-            await video.stop()
+            let manifest = await video.stop()
+            video.closePreview()
             videoBytesPerSecond = 0
-            videoText = "Görüntü kaydedildi"
+            if let manifest, manifest.state == "stopped" {
+                videoText = "Görüntü kaydı durdu: \(manifest.reason ?? "bilinmeyen neden")"
+            } else {
+                videoText = "Görüntü kaydedildi"
+            }
         }
     }
 
@@ -283,6 +293,7 @@ public final class StudioModel: ObservableObject {
             await previous?.value
             guard let self, videoBytesPerSecond > 0 else { return }
             await video.fail(reason: reason)
+            video.closePreview()
             videoBytesPerSecond = 0
             videoText = "Görüntü kaydı durdu: \(reason)"
         }

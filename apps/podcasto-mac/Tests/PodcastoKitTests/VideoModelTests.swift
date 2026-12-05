@@ -34,9 +34,21 @@ final class StudioVideoTests: XCTestCase {
         XCTAssertEqual(video.calls, ["start 1080p 2026-12-05 18.30 "])
         XCTAssertEqual(model.videoText, "Görüntü kaydediliyor · 1080p · FaceTime")
         model.stop()
-        await model.videoTask?.value
-        XCTAssertEqual(video.calls.last, "stop")
+        await model.settleVideo()
+        XCTAssertEqual(video.calls.suffix(2), ["stop", "close"], "the camera turns off between takes")
         XCTAssertEqual(model.videoText, "Görüntü kaydedildi")
+    }
+
+    func testVideoThatStoppedOnItsOwnSaysWhyAfterTheTake() async {
+        model.videoPreset = .hd1080
+        video.stopResult = VideoManifest(camera: "C", width: 1, height: 1, fps: 30, codec: "hevc", state: "stopped",
+                                         reason: "Kameradan görüntü gelmedi.", withdrawnAtNs: nil,
+                                         deletedSegments: 0, segments: [])
+        model.start(now: t0)
+        await model.videoTask?.value
+        model.stop()
+        await model.settleVideo()
+        XCTAssertEqual(model.videoText, "Görüntü kaydı durdu: Kameradan görüntü gelmedi.")
     }
 
     func testCameraProblemLeavesTheAudioRecording() async {
@@ -54,7 +66,7 @@ final class StudioVideoTests: XCTestCase {
         await model.videoTask?.value
         video.onFailure?("Kamera bağlantısı kesildi.")
         await model.videoTask?.value
-        XCTAssertEqual(video.calls.last, "fail Kamera bağlantısı kesildi.")
+        XCTAssertEqual(video.calls.suffix(2), ["fail Kamera bağlantısı kesildi.", "close"])
         XCTAssertEqual(model.phase, .recording)
         XCTAssertEqual(model.videoText, "Görüntü kaydı durdu: Kamera bağlantısı kesildi.")
     }
@@ -154,7 +166,33 @@ final class GuestVideoTests: XCTestCase {
         factory.guest.next.events = [.recordingStopped(sessionId: "s1", dir: "/tmp/p/take", summary: nil)]
         model.tick()
         await model.videoTask?.value
-        XCTAssertEqual(video.calls.last, "stop")
+        XCTAssertEqual(video.calls.suffix(2), ["stop", "close"])
+    }
+
+    func testVideoThatStoppedOnItsOwnIsReportedToTheHost() async {
+        await model.setVideoConsent(true)
+        model.join()
+        started(video: true, max: nil)
+        model.tick()
+        await model.videoTask?.value
+        video.stopResult = VideoManifest(camera: "C", width: 1, height: 1, fps: 30, codec: "hevc", state: "stopped",
+                                         reason: "Diskte yer azaldı.", withdrawnAtNs: nil,
+                                         deletedSegments: 0, segments: [])
+        factory.guest.next.events = [.recordingStopped(sessionId: "s1", dir: "/tmp/p/take", summary: nil)]
+        model.tick()
+        await model.videoTask?.value
+        XCTAssertEqual(model.videoText, "Görüntü kaydı durdu: Diskte yer azaldı.")
+        XCTAssertEqual(factory.guest.calls.last, "videoStatus durdu: Diskte yer azaldı.")
+    }
+
+    func testLeavingTurnsTheCameraOffAndTheNextCallAsksAgain() async {
+        await model.setVideoConsent(true)
+        model.join()
+        _ = model.leave()
+        await model.videoTask?.value
+        XCTAssertEqual(video.calls.last, "close")
+        model.reset()
+        XCTAssertFalse(model.videoConsent, "video consent is per call, like the audio consent")
     }
 
     func testWithdrawingAsksKeepOrDelete() async {
