@@ -1,0 +1,154 @@
+//! Runs the real `podcasto` binary.
+
+use std::path::Path;
+use std::process::{Command, Output};
+use std::thread;
+use std::time::{Duration, Instant};
+
+fn bin() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_podcasto"))
+}
+
+fn temp_dir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix("podcasto cli ")
+        .tempdir()
+        .unwrap()
+}
+
+fn manifest(dir: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap()
+}
+
+fn text(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+#[test]
+fn record_synthetic_with_duration() {
+    let tmp = temp_dir();
+    let dir = tmp.path().join("bölüm 1");
+    let out = bin()
+        .args([
+            "record",
+            "--synthetic",
+            "2",
+            "--duration",
+            "1",
+            "--labels",
+            "sen,deniz",
+            "--out",
+        ])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(text(&out).contains("state finished"), "{}", text(&out));
+    assert!(dir.join("track-01-sen.wav").exists());
+    assert!(dir.join("track-02-deniz.wav").exists());
+    assert_eq!(manifest(&dir)["state"], "finished");
+}
+
+#[test]
+fn labels_count_mismatch_is_error() {
+    let tmp = temp_dir();
+    let out = bin()
+        .args([
+            "record",
+            "--synthetic",
+            "2",
+            "--duration",
+            "1",
+            "--labels",
+            "a",
+            "--out",
+        ])
+        .arg(tmp.path().join("s"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let msg = String::from_utf8_lossy(&out.stderr);
+    assert!(msg.contains("1 labels given for 2 channels"), "{msg}");
+}
+
+#[test]
+fn synthetic_and_device_are_exclusive() {
+    let tmp = temp_dir();
+    let out = bin()
+        .args(["record", "--synthetic", "1", "--device", "x", "--out"])
+        .arg(tmp.path().join("s"))
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn sigkill_then_repair_recovers_audio() {
+    let tmp = temp_dir();
+    let dir = tmp.path().join("killed");
+    let mut child = bin()
+        .args(["record", "--synthetic", "1", "--out"])
+        .arg(&dir)
+        .spawn()
+        .unwrap();
+    // Wait for the first checkpoint (≥ 1 s on disk with a valid header), then let more
+    // audio reach the file without a header update before killing.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let checkpointed = || {
+        dir.join("session.json").exists()
+            && manifest(&dir)["frames_written"].as_u64().unwrap_or(0) >= 48_000
+    };
+    while !checkpointed() {
+        assert!(Instant::now() < deadline, "no checkpoint within 10 s");
+        thread::sleep(Duration::from_millis(20));
+    }
+    thread::sleep(Duration::from_millis(500));
+    let track = dir.join("track-01-ch1.wav");
+    let bytes_on_disk = std::fs::metadata(&track).unwrap().len();
+    child.kill().unwrap(); // SIGKILL
+    child.wait().unwrap();
+    let stale = manifest(&dir);
+    assert_eq!(stale["state"], "recording");
+    let header_frames = stale["frames_written"].as_u64().unwrap();
+
+    let out = bin().arg("repair").arg(&dir).output().unwrap();
+    assert!(out.status.success(), "{}", text(&out));
+    let frames = u64::from(hound::WavReader::open(&track).unwrap().len());
+    // Every whole frame that was on disk at kill time is readable (header ≤ 100 bytes).
+    assert!(
+        frames >= (bytes_on_disk - 100) / 3,
+        "recovered {frames} frames, {bytes_on_disk} bytes were on disk"
+    );
+    assert!(
+        frames > header_frames,
+        "nothing recovered beyond the last header flush"
+    );
+    let m = manifest(&dir);
+    assert_eq!(m["state"], "failed");
+    assert_eq!(m["stop_reason"], "recovered after unclean shutdown");
+    assert_eq!(m["frames_written"], frames);
+}
+
+#[test]
+fn repair_reports_ok_on_clean_session() {
+    let tmp = temp_dir();
+    let dir = tmp.path().join("clean");
+    let rec = bin()
+        .args(["record", "--synthetic", "1", "--duration", "1", "--out"])
+        .arg(&dir)
+        .output()
+        .unwrap();
+    assert!(rec.status.success(), "{}", text(&rec));
+    let out = bin().arg("repair").arg(&dir).output().unwrap();
+    assert!(out.status.success());
+    assert!(
+        text(&out).contains("track-01-ch1.wav: ok"),
+        "{}",
+        text(&out)
+    );
+    assert_eq!(manifest(&dir)["state"], "finished");
+}

@@ -1,0 +1,231 @@
+//! `podcasto`: list input devices, record every channel to its own WAV, repair after a crash.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result};
+use clap::{Parser, Subcommand};
+use recorder::cpal_source::{CpalSource, list_input_devices};
+use recorder::engine::{RecordConfig, Recorder, SessionSummary};
+use recorder::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
+use recorder::repair::repair_wav;
+use recorder::source::{AudioSource, SyntheticSource};
+use recorder::tracks::SAMPLE_RATE;
+
+const RECOVERED_REASON: &str = "recovered after unclean shutdown";
+
+#[derive(Parser)]
+#[command(
+    name = "podcasto",
+    version,
+    about = "Podcasto local multi-track recorder"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// List audio input devices
+    Devices,
+    /// Record every input channel to its own 48 kHz / 24-bit WAV
+    Record {
+        /// Session directory to create (must not exist or be empty)
+        #[arg(long)]
+        out: PathBuf,
+        /// Input device name or part of it (default: system input)
+        #[arg(long, conflicts_with = "synthetic")]
+        device: Option<String>,
+        /// Record the built-in test tone with this many channels instead of a device
+        #[arg(long, value_name = "CHANNELS")]
+        synthetic: Option<u16>,
+        /// Comma-separated track labels, one per channel
+        #[arg(long, value_delimiter = ',')]
+        labels: Vec<String>,
+        /// Stop after this many seconds (default: until Ctrl-C)
+        #[arg(long, value_name = "SECONDS")]
+        duration: Option<f64>,
+    },
+    /// Make every track readable again after an unclean shutdown
+    Repair {
+        /// Session directory
+        session_dir: PathBuf,
+    },
+}
+
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("error: {e:#}");
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<ExitCode> {
+    match cli.command {
+        Command::Devices => devices(),
+        Command::Record {
+            out,
+            device,
+            synthetic,
+            labels,
+            duration,
+        } => record(out, device, synthetic, labels, duration),
+        Command::Repair { session_dir } => repair(&session_dir),
+    }
+}
+
+fn devices() -> Result<ExitCode> {
+    for d in list_input_devices()? {
+        let rates = d
+            .sample_rates
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mark = if d.is_default { '*' } else { ' ' };
+        println!("{mark} {}  {} ch  {rates} Hz", d.name, d.max_channels);
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn format_duration(frames: u64) -> String {
+    let ms = frames * 1000 / u64::from(SAMPLE_RATE);
+    format!(
+        "{:02}:{:02}:{:02}.{:03}",
+        ms / 3_600_000,
+        ms / 60_000 % 60,
+        ms / 1000 % 60,
+        ms % 1000
+    )
+}
+
+fn state_name(state: SessionState) -> &'static str {
+    match state {
+        SessionState::Recording => "recording",
+        SessionState::Finished => "finished",
+        SessionState::Failed => "failed",
+    }
+}
+
+fn record(
+    out: PathBuf,
+    device: Option<String>,
+    synthetic: Option<u16>,
+    labels: Vec<String>,
+    duration: Option<f64>,
+) -> Result<ExitCode> {
+    let source: Box<dyn AudioSource> = match synthetic {
+        Some(channels) => Box::new(SyntheticSource::new(channels)),
+        None => Box::new(CpalSource::open(device.as_deref())?),
+    };
+    let channels = source.channels();
+    let name = source.device_name();
+    let labels = labels
+        .into_iter()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    let cfg = RecordConfig {
+        out_dir: out.clone(),
+        labels,
+        ..RecordConfig::default()
+    };
+
+    let interrupted = Arc::new(AtomicBool::new(false));
+    {
+        let flag = Arc::clone(&interrupted);
+        ctrlc::set_handler(move || flag.store(true, Ordering::Release))
+            .context("installing Ctrl-C handler")?;
+    }
+    let recorder = Recorder::start(source, cfg)?;
+    println!(
+        "Recording {channels} channels from \"{name}\" to {} — Ctrl-C to stop",
+        out.display()
+    );
+    let limit = duration.map(Duration::from_secs_f64);
+    let started = Instant::now();
+    while !interrupted.load(Ordering::Acquire)
+        && !recorder.is_failed()
+        && limit.is_none_or(|l| started.elapsed() < l)
+    {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let summary = recorder.stop()?;
+    print_summary(&summary);
+    Ok(match summary.state {
+        SessionState::Failed => ExitCode::from(2),
+        _ => ExitCode::SUCCESS,
+    })
+}
+
+fn print_summary(s: &SessionSummary) {
+    println!(
+        "Recorded {}, {} frames, {} dropped, state {}",
+        format_duration(s.frames_written),
+        s.frames_written,
+        s.dropped_frames,
+        state_name(s.state)
+    );
+    if let Some(reason) = &s.stop_reason {
+        println!("Stop reason: {reason}");
+    }
+}
+
+fn track_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir)
+        .with_context(|| format!("reading {}", dir.display()))?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("track-") && n.ends_with(".wav"))
+        })
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+fn repair(dir: &Path) -> Result<ExitCode> {
+    let files = track_files(dir)?;
+    anyhow::ensure!(
+        !files.is_empty(),
+        "no track-*.wav files in {}",
+        dir.display()
+    );
+    let mut min_frames = u64::MAX;
+    for file in &files {
+        let report = repair_wav(file)?;
+        let name = file.file_name().map_or_else(
+            || file.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        if report.changed {
+            println!(
+                "{name}: {} → {} frames",
+                report.header_frames, report.recovered_frames
+            );
+        } else {
+            println!("{name}: ok");
+        }
+        min_frames = min_frames.min(report.recovered_frames);
+    }
+    if dir.join(MANIFEST_FILE).exists() {
+        let mut manifest = SessionManifest::read(dir)?;
+        if manifest.state == SessionState::Recording {
+            manifest.state = SessionState::Failed;
+            manifest.stop_reason = Some(RECOVERED_REASON.to_string());
+            manifest.frames_written = min_frames;
+            manifest.write_atomic(dir)?;
+            println!("session.json: marked failed ({RECOVERED_REASON})");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
