@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/recorder", "apps/podcasto-cli"]
+members = ["crates/recorder", "crates/podcasto-ffi", "apps/podcasto-cli"]
 
 [workspace.package]
 edition = "2024"

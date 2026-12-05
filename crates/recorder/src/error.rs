@@ -35,6 +35,10 @@ pub enum RecorderError {
         .0.display()
     )]
     SessionInProgress(PathBuf),
+    #[error("no track-*.wav files in {}", .0.display())]
+    NoTracks(PathBuf),
+    #[error("no track could be repaired")]
+    NothingRepairable,
     #[error("no marker with index {0}")]
     NoSuchMarker(usize),
     #[error("audio device error: {0}")]

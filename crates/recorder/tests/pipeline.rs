@@ -504,7 +504,8 @@ fn markers_are_saved_with_position() {
     };
     let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
     thread::sleep(Duration::from_millis(200));
-    let marker = rec.add_marker("");
+    let (index, marker) = rec.add_marker("");
+    assert_eq!(index, 0);
     assert!(marker.at_frame > 0);
     rec.set_marker_label(0, "Güzel an").unwrap();
     thread::sleep(Duration::from_millis(100));

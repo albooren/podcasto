@@ -54,7 +54,7 @@ impl Default for RecordConfig {
 }
 
 /// Result of a finished recording.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SessionSummary {
     pub dir: PathBuf,
     pub frames_written: u64,
@@ -280,13 +280,15 @@ impl Recorder {
     }
 
     /// Flags the current moment; saved in `session.json` at the next checkpoint.
-    pub fn add_marker(&self, label: &str) -> Marker {
+    /// Returns the marker's index (for [`Recorder::set_marker_label`]) and the marker.
+    pub fn add_marker(&self, label: &str) -> (usize, Marker) {
         let marker = Marker {
             at_frame: self.status_position(),
             label: label.to_string(),
         };
-        self.lock_markers().push(marker.clone());
-        marker
+        let mut markers = self.lock_markers();
+        markers.push(marker.clone());
+        (markers.len() - 1, marker)
     }
 
     /// Renames the marker at `index` (in the order they were added).
