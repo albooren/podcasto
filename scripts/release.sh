@@ -96,6 +96,7 @@ xcrun stapler staple "${DMG}"
 echo "==> Verifying Gatekeeper acceptance"
 xcrun stapler validate "${DMG}"
 spctl --assess --type open --context context:primary-signature --verbose=2 "${DMG}"
-shasum -a 256 "${DMG}" | tee "${DMG}.sha256"
+# Bare file name, so `shasum -c` works wherever the two files are downloaded.
+(cd "${DIST}" && shasum -a 256 "${NAME}.dmg" | tee "${NAME}.dmg.sha256")
 
 echo "Done: ${DMG}"
