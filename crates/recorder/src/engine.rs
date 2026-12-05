@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
+
 use crate::RecorderError;
 use crate::manifest::{MANIFEST_FILE, SessionManifest, SessionState};
 use crate::sink::{CaptureReceiver, SinkStats, capture_channel};
@@ -60,8 +62,26 @@ pub struct SessionSummary {
     pub manifest_error: Option<String>,
 }
 
+/// What a running (or self-stopped) recording looks like right now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RecorderStatus {
+    /// False once the writer has stopped on its own (failure, size limit).
+    pub running: bool,
+    /// Frames since the start, captured and dropped: the session clock.
+    pub timeline_frames: u64,
+    pub frames_written: u64,
+    pub dropped_frames: u64,
+    pub xruns: u64,
+    pub gaps: u64,
+    /// Peak level per channel since the previous status call (1.0 = full scale).
+    pub levels: Vec<f32>,
+    pub failure: Option<String>,
+}
+
 /// A running recording.
 pub struct Recorder {
+    channels: u16,
+    dir: PathBuf,
     source: Box<dyn AudioSource>,
     stop: Arc<AtomicBool>,
     stats: Arc<SinkStats>,
@@ -220,6 +240,8 @@ impl Recorder {
             });
         }
         Ok(Recorder {
+            channels,
+            dir: cfg.out_dir.clone(),
             source,
             stop,
             stats,
@@ -230,6 +252,32 @@ impl Recorder {
     /// True once the source or the writer reported an unrecoverable error.
     pub fn is_failed(&self) -> bool {
         self.stats.failed.load(Ordering::Acquire)
+    }
+
+    /// A snapshot for meters and health displays. Reading resets the level hold.
+    pub fn status(&self) -> RecorderStatus {
+        let captured = self.stats.frames_captured.load(Ordering::Relaxed);
+        let dropped = self.stats.dropped_frames.load(Ordering::Relaxed);
+        RecorderStatus {
+            running: self.is_running(),
+            timeline_frames: captured + dropped,
+            frames_written: self.stats.frames_written.load(Ordering::Acquire),
+            dropped_frames: dropped,
+            xruns: self.stats.xruns.load(Ordering::Relaxed),
+            gaps: self.stats.gaps_filled.load(Ordering::Relaxed),
+            levels: self.stats.take_peaks(),
+            failure: self.stats.failure_message(),
+        }
+    }
+
+    /// Input channels being recorded (one track each).
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    /// The session directory.
+    pub fn dir(&self) -> &Path {
+        &self.dir
     }
 
     /// False once the writer has stopped on its own (failure, size limit or panic).
@@ -331,6 +379,15 @@ impl WriterJob {
         self.manifest.xruns = self.stats.xruns.load(Ordering::Relaxed);
     }
 
+    fn publish_progress(&self) {
+        self.stats
+            .frames_written
+            .store(self.tracks.frames_written(), Ordering::Release);
+        self.stats
+            .gaps_filled
+            .store(self.manifest.gaps.len() as u64, Ordering::Relaxed);
+    }
+
     /// Track headers must reach disk; a manifest write failure is retried next time.
     fn checkpoint(&mut self) -> Result<(), RecorderError> {
         self.tracks.flush()?;
@@ -352,6 +409,7 @@ impl WriterJob {
             let stopping =
                 self.stop.load(Ordering::Acquire) || self.stats.failed.load(Ordering::Acquire);
             self.drain()?;
+            self.publish_progress();
             if stopping || self.limit_reached {
                 return Ok(());
             }
@@ -369,6 +427,7 @@ impl WriterJob {
 
     fn run(mut self) -> Result<SessionSummary, RecorderError> {
         let loop_result = self.record_loop();
+        self.publish_progress();
         if let Err(e) = &loop_result {
             self.stats.fail(e.to_string());
         }

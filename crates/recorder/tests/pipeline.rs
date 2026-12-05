@@ -453,3 +453,41 @@ fn slow_writer_keeps_timeline_intact() {
         summary.dropped_frames
     );
 }
+
+// ---- studio app: status snapshot ----
+
+#[test]
+fn status_reports_levels_and_progress() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("status");
+    let rec = Recorder::start(Box::new(SyntheticSource::new(2)), config(out.clone(), &[])).unwrap();
+    thread::sleep(Duration::from_millis(300));
+    let status = rec.status();
+    assert!(status.running);
+    assert_eq!(rec.channels(), 2);
+    assert_eq!(rec.dir(), out.as_path());
+    assert!(status.timeline_frames >= 9_600, "{status:?}");
+    assert_eq!(status.levels.len(), 2);
+    for level in &status.levels {
+        assert!((level - 0.5).abs() < 0.01, "{status:?}");
+    }
+    assert!(status.failure.is_none());
+    rec.stop().unwrap();
+}
+
+#[test]
+fn status_after_self_stop_is_not_running() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("self stop");
+    let cfg = RecordConfig {
+        max_frames: 4_801,
+        ..config(out, &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    wait_until_stopped(&rec, Duration::from_secs(3));
+    let status = rec.status();
+    assert!(!status.running);
+    assert_eq!(status.frames_written, 4_801);
+    assert!(status.failure.is_none());
+    assert_eq!(rec.stop().unwrap().frames_written, 4_801);
+}
