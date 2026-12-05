@@ -216,7 +216,8 @@ fn start_stop_recording_reach_guests_and_status_reaches_host() {
         GuestEvent::StartRecording {
             session_id: "s1".into(),
             title: "Bölüm 7".into(),
-            host_start_ns: 123
+            host_start_ns: 123,
+            video_max: None,
         }
     );
     h.marker("Güzel an");
@@ -231,6 +232,7 @@ fn start_stop_recording_reach_guests_and_status_reaches_host() {
         dropped_frames: 0,
         failure: None,
         state: "recording".into(),
+        video: None,
     });
     wait_for(
         &mut hs,
@@ -488,5 +490,32 @@ fn admitted_guest_meeting_another_certificate_keeps_trying() {
     assert!(
         !gs.iter().any(|e| matches!(e, GuestEvent::Rejected { .. })),
         "{gs:?}"
+    );
+}
+
+#[test]
+fn video_cap_reaches_guests_and_their_video_state_reaches_host() {
+    let h = host();
+    let mut hs = Vec::new();
+    let (g, mut gs, pid) = admitted_guest(&h, &mut hs, "Mert");
+    h.set_video_max(Some("1080p".into()));
+    h.start_recording("s1", 5, None);
+    wait_for(
+        &mut gs,
+        || g.poll_events(),
+        |e| matches!(e, GuestEvent::StartRecording { video_max: Some(v), .. } if v == "1080p"),
+    );
+    g.report_status(StatusReport {
+        session_id: "s1".into(),
+        elapsed_frames: 48_000,
+        dropped_frames: 0,
+        failure: None,
+        state: "recording".into(),
+        video: Some("kaydediyor 1080p".into()),
+    });
+    wait_for(
+        &mut hs,
+        || h.poll_events(),
+        |e| matches!(e, HostEvent::GuestStatus { participant_id, video: Some(v), .. } if *participant_id == pid && v == "kaydediyor 1080p"),
     );
 }

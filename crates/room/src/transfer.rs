@@ -6,6 +6,10 @@
 //! so they travel only in the final step; everything after them is append-only until the
 //! recorder's final trim, which the final length covers. `session.json` is rewritten as a
 //! whole, so it is sent only once the take has ended.
+//!
+//! Video comes after the audio: closed segments (`video-NN-NNN.mov`, never rewritten)
+//! once the take has ended and the guest allows it, then `video.json` once it says the
+//! recording is over and every segment it lists is verified.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -19,18 +23,39 @@ use sha2::{Digest, Sha256};
 pub const HEADER_ZONE: u64 = 128;
 /// Largest chunk on the wire.
 pub const MAX_CHUNK: usize = 1 << 20;
-/// Files per guest per take.
-pub const MAX_FILES: usize = 64;
+/// Files per guest per take (tracks, video segments and the two manifests).
+pub const MAX_FILES: usize = 512;
 /// One WAV: the recorder's 4 GiB limit plus room for the header.
 pub const MAX_WAV_BYTES: u64 = (4 << 30) + (1 << 20);
 pub const MAX_MANIFEST_BYTES: u64 = 1 << 20;
+/// One closed video segment.
+pub const MAX_VIDEO_SEGMENT_BYTES: u64 = 8 << 30;
 pub const MANIFEST: &str = "session.json";
+pub const VIDEO_MANIFEST: &str = "video.json";
 
 const MAX_NAME_LEN: usize = 72;
 
-/// `track-NN-<slug>.wav` (slug: lowercase ASCII letters, digits and `-`) or `session.json`.
+/// `video-NN-NNN.mov`: camera number, segment number.
+fn is_video_segment(name: &str) -> bool {
+    let Some(rest) = name
+        .strip_prefix("video-")
+        .and_then(|r| r.strip_suffix(".mov"))
+    else {
+        return false;
+    };
+    let b = rest.as_bytes();
+    b.len() == 6 && b[2] == b'-' && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
+}
+
+/// A video file: a segment or `video.json`.
+pub fn is_video(name: &str) -> bool {
+    name == VIDEO_MANIFEST || is_video_segment(name)
+}
+
+/// `track-NN-<slug>.wav` (slug: lowercase ASCII letters, digits and `-`), `session.json`,
+/// `video-NN-NNN.mov` or `video.json`.
 pub fn valid_file_name(name: &str) -> bool {
-    if name == MANIFEST {
+    if name == MANIFEST || is_video(name) {
         return true;
     }
     if name.len() > MAX_NAME_LEN {
@@ -55,15 +80,60 @@ pub fn valid_file_name(name: &str) -> bool {
 }
 
 fn header_zone(file: &str) -> u64 {
-    if file == MANIFEST { 0 } else { HEADER_ZONE }
+    if file == MANIFEST || is_video(file) {
+        0
+    } else {
+        HEADER_ZONE
+    }
 }
 
 fn max_bytes(file: &str) -> u64 {
-    if file == MANIFEST {
+    if file == MANIFEST || file == VIDEO_MANIFEST {
         MAX_MANIFEST_BYTES
+    } else if is_video_segment(file) {
+        MAX_VIDEO_SEGMENT_BYTES
     } else {
         MAX_WAV_BYTES
     }
+}
+
+/// What the transfer reads from `session.json`.
+#[derive(Deserialize, Default)]
+struct TakeManifest {
+    #[serde(default)]
+    tracks: Vec<TrackName>,
+    #[serde(default)]
+    video: bool,
+}
+
+#[derive(Deserialize)]
+struct TrackName {
+    file_name: String,
+}
+
+/// What the transfer reads from `video.json`.
+#[derive(Deserialize)]
+struct VideoManifest {
+    #[serde(default)]
+    state: String,
+    #[serde(default)]
+    segments: Vec<SegmentName>,
+}
+
+#[derive(Deserialize)]
+struct SegmentName {
+    file: String,
+}
+
+impl VideoManifest {
+    /// The writer is done with it: nothing more will be added.
+    fn is_final(&self) -> bool {
+        !self.state.is_empty() && self.state != "recording"
+    }
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
 /// Why the host would not take a chunk or a final step.
@@ -300,32 +370,47 @@ impl Inbox {
         !self.files.is_empty() && self.files.values().all(|f| f.done)
     }
 
-    /// The guest's take is here in full: `session.json` verified, and every track it
-    /// lists (`tracks[].file_name`) verified too.
+    fn is_done(&self, file: &str) -> bool {
+        self.files.get(file).is_some_and(|f| f.done)
+    }
+
+    fn manifest(&self) -> Option<TakeManifest> {
+        if !self.is_done(MANIFEST) {
+            return None;
+        }
+        read_json(&self.dir.join(MANIFEST))
+    }
+
+    /// The guest's audio is here in full: `session.json` verified, every track it lists
+    /// (`tracks[].file_name`) verified, and no audio file still arriving.
+    pub fn audio_complete(&self) -> bool {
+        let Some(m) = self.manifest() else {
+            return false;
+        };
+        self.files
+            .values()
+            .filter(|f| !is_video(&f.file))
+            .all(|f| f.done)
+            && m.tracks.iter().all(|t| self.is_done(&t.file_name))
+    }
+
+    /// The whole take is here: the audio, and when the manifest promised video,
+    /// `video.json` and every segment it lists.
     pub fn complete(&self) -> bool {
-        if !self.files.get(MANIFEST).is_some_and(|f| f.done) {
-            return false;
-        }
-        #[derive(Deserialize)]
-        struct Track {
-            file_name: String,
-        }
-        #[derive(Deserialize)]
-        struct Manifest {
-            #[serde(default)]
-            tracks: Vec<Track>,
-        }
-        let Ok(text) = fs::read(self.dir.join(MANIFEST)) else {
+        let Some(m) = self.manifest() else {
             return false;
         };
-        let Ok(manifest) = serde_json::from_slice::<Manifest>(&text) else {
+        if !self.audio_complete() || !self.all_done() {
             return false;
-        };
-        self.all_done()
-            && manifest
-                .tracks
-                .iter()
-                .all(|t| self.files.get(&t.file_name).is_some_and(|f| f.done))
+        }
+        if !m.video {
+            return true;
+        }
+        if !self.is_done(VIDEO_MANIFEST) {
+            return false;
+        }
+        read_json::<VideoManifest>(&self.dir.join(VIDEO_MANIFEST))
+            .is_some_and(|v| v.segments.iter().all(|s| self.is_done(&s.file)))
     }
 }
 
@@ -365,6 +450,7 @@ pub struct Chunk {
 pub struct Outbox {
     dir: PathBuf,
     finished: bool,
+    allow_video: bool,
     sent: HashMap<String, u64>,
     acked: HashMap<String, u64>,
     done: HashSet<String>,
@@ -376,6 +462,7 @@ impl Outbox {
         Outbox {
             dir,
             finished: false,
+            allow_video: false,
             sent: HashMap::new(),
             acked: HashMap::new(),
             done: HashSet::new(),
@@ -396,7 +483,12 @@ impl Outbox {
         self.finished
     }
 
-    /// Track files, plus `session.json` once finished, sorted.
+    /// Video may move now (no take is recording on this Mac).
+    pub fn set_allow_video(&mut self, allow: bool) {
+        self.allow_video = allow;
+    }
+
+    /// Every file on disk with a transfer name (`session.json` once finished), sorted.
     pub fn files(&self) -> Vec<String> {
         let mut out: Vec<String> = fs::read_dir(&self.dir)
             .map(|rd| {
@@ -413,24 +505,47 @@ impl Outbox {
         fs::metadata(self.dir.join(file)).ok().map(|m| m.len())
     }
 
-    /// The next bytes the host does not have yet, if any.
-    /// Every track file is verified by the host; only then does `session.json` go, so
-    /// the host never sees a finished manifest before the tracks it names.
-    fn tracks_done(&self, files: &[String]) -> bool {
-        files
-            .iter()
-            .filter(|f| f.as_str() != MANIFEST)
-            .all(|f| self.done.contains(f))
+    fn video_manifest(&self) -> Option<VideoManifest> {
+        read_json(&self.dir.join(VIDEO_MANIFEST))
     }
 
-    /// Files to work on now: the tracks, and the manifest once they are all verified.
+    fn take_manifest(&self) -> TakeManifest {
+        read_json(&self.dir.join(MANIFEST)).unwrap_or_default()
+    }
+
+    /// Files to work on now, in order. Every track is verified by the host before
+    /// `session.json` goes, so the host never sees a finished manifest before the tracks
+    /// it names. Video segments follow the manifest (only when allowed), and `video.json`
+    /// goes last, once final and every segment it lists is verified.
     fn sendable(&self) -> Vec<String> {
         let files = self.files();
-        let tracks_done = self.tracks_done(&files);
-        files
+        let (video, audio): (Vec<String>, Vec<String>) =
+            files.into_iter().partition(|f| is_video(f));
+        let tracks_done = audio
+            .iter()
+            .filter(|f| f.as_str() != MANIFEST)
+            .all(|f| self.done.contains(f));
+        let mut out: Vec<String> = audio
             .into_iter()
             .filter(|f| f != MANIFEST || tracks_done)
-            .collect()
+            .collect();
+        if !(self.finished && self.allow_video && self.done.contains(MANIFEST)) {
+            return out;
+        }
+        let segments: Vec<String> = video
+            .iter()
+            .filter(|f| f.as_str() != VIDEO_MANIFEST)
+            .cloned()
+            .collect();
+        let manifest_ready = video.iter().any(|f| f == VIDEO_MANIFEST)
+            && self.video_manifest().is_some_and(|v| {
+                v.is_final() && v.segments.iter().all(|s| self.done.contains(&s.file))
+            });
+        out.extend(segments);
+        if manifest_ready {
+            out.push(VIDEO_MANIFEST.to_string());
+        }
+        out
     }
 
     pub fn next_chunk(&mut self) -> Option<Chunk> {
@@ -534,10 +649,19 @@ impl Outbox {
         self.acked.clone()
     }
 
-    /// Data bytes the host confirmed and the data bytes on disk now (header zones
-    /// excluded), for progress.
+    /// Audio data bytes the host confirmed and on disk now (header zones excluded), for
+    /// progress and pacing.
     pub fn progress(&self) -> (u64, u64) {
-        let files = self.files();
+        self.progress_of(|f| !is_video(f))
+    }
+
+    /// The same for video files.
+    pub fn video_progress(&self) -> (u64, u64) {
+        self.progress_of(is_video)
+    }
+
+    fn progress_of(&self, pick: impl Fn(&str) -> bool) -> (u64, u64) {
+        let files: Vec<String> = self.files().into_iter().filter(|f| pick(f)).collect();
         let total = files
             .iter()
             .map(|f| self.len_of(f).unwrap_or(0).saturating_sub(header_zone(f)))
@@ -559,9 +683,27 @@ impl Outbox {
         (acked, total)
     }
 
-    /// Finished and every file verified by the host.
-    pub fn all_done(&self) -> bool {
+    /// Finished, and every audio file and `session.json` verified by the host.
+    pub fn audio_done(&self) -> bool {
         let files = self.files();
-        self.finished && !files.is_empty() && files.iter().all(|f| self.done.contains(f))
+        self.finished
+            && files.iter().any(|f| !is_video(f))
+            && files
+                .iter()
+                .filter(|f| !is_video(f))
+                .all(|f| self.done.contains(f))
+    }
+
+    /// The audio is done, and when `session.json` promised video, `video.json` and every
+    /// segment are verified too.
+    pub fn all_done(&self) -> bool {
+        if !self.audio_done() {
+            return false;
+        }
+        let files = self.files();
+        if !files.iter().all(|f| self.done.contains(f)) {
+            return false;
+        }
+        !self.take_manifest().video || self.done.contains(VIDEO_MANIFEST)
     }
 }

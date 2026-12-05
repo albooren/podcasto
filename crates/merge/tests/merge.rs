@@ -37,6 +37,7 @@ fn manifest(name: &str, frames: u64, timing: Vec<TimingAnchor>) -> SessionManife
         markers: Vec::new(),
         remote: None,
         timing,
+        video: false,
         state: SessionState::Finished,
         stop_reason: None,
     }

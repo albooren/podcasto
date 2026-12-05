@@ -110,6 +110,9 @@ pub struct SessionManifest {
     /// Capture-time anchors, about one a second (bounded, see [`MAX_ANCHORS`]).
     #[serde(default)]
     pub timing: Vec<TimingAnchor>,
+    /// Video was promised for this take: `video.json` (and its segments) belong to it.
+    #[serde(default)]
+    pub video: bool,
     pub state: SessionState,
     pub stop_reason: Option<String>,
 }
@@ -160,6 +163,7 @@ pub(crate) mod tests_support {
             markers: Vec::new(),
             remote: None,
             timing: Vec::new(),
+            video: false,
             state: SessionState::Recording,
             stop_reason: None,
         }

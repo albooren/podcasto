@@ -42,6 +42,8 @@ pub struct RecordConfig {
     pub silence_timeout: Option<Duration>,
     /// Stop cleanly once every track holds this many frames.
     pub max_frames: u64,
+    /// The app also records video for this take (its `video.json` will follow).
+    pub video: bool,
 }
 
 impl Default for RecordConfig {
@@ -55,6 +57,7 @@ impl Default for RecordConfig {
             flush_interval: Duration::from_secs(1),
             silence_timeout: Some(Duration::from_secs(3)),
             max_frames: MAX_WAV_FRAMES,
+            video: false,
         }
     }
 }
@@ -223,6 +226,7 @@ impl Recorder {
             xruns: 0,
             markers: Vec::new(),
             remote: cfg.remote.clone(),
+            video: cfg.video,
             timing: Vec::new(),
             state: SessionState::Recording,
             stop_reason: None,

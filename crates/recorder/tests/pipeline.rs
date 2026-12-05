@@ -665,3 +665,25 @@ fn an_unchanged_clock_estimate_is_logged_again_every_ten_seconds() {
         vec![t, t + 11_000_000_000]
     );
 }
+
+#[test]
+fn promised_video_is_recorded_in_the_manifest() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("video");
+    let cfg = RecordConfig {
+        video: true,
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    rec.stop().unwrap();
+    assert!(SessionManifest::read(&out).unwrap().video);
+    let plain = tmp.path().join("plain");
+    Recorder::start(
+        Box::new(SyntheticSource::new(1)),
+        config(plain.clone(), &[]),
+    )
+    .unwrap()
+    .stop()
+    .unwrap();
+    assert!(!SessionManifest::read(&plain).unwrap().video);
+}

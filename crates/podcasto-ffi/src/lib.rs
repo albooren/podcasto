@@ -44,6 +44,9 @@ struct StartConfig {
     labels: Vec<String>,
     #[serde(default)]
     allow_silence: bool,
+    /// The app records video for this take too (`session.json` promises `video.json`).
+    #[serde(default)]
+    video: bool,
 }
 
 type FfiResult = Result<Value, String>;
@@ -128,6 +131,7 @@ fn start_recording(config_json: &str) -> Result<(PodcastoRecorder, Value), Strin
         } else {
             RecordConfig::default().silence_timeout
         },
+        video: cfg.video,
         ..RecordConfig::default()
     };
     let recorder = Recorder::start(source, record).map_err(|e| e.to_string())?;

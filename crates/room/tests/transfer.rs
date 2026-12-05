@@ -258,3 +258,55 @@ fn every_guest_in_the_take_gets_a_folder_even_before_sending() {
         k.join(format!("{pid2:02} Mert")).is_dir()
     });
 }
+
+#[test]
+fn video_arrives_after_the_audio_is_reported_done() {
+    let h = host(0);
+    let tmp = tempfile::tempdir().unwrap();
+    let (host_dir, guest_dir) = (tmp.path().join("host"), tmp.path().join("guest"));
+    fs::create_dir_all(&guest_dir).unwrap();
+    let (g, _) = admitted(&h, "Mert");
+    h.start_recording("s1", 1, Some(host_dir.clone()));
+    fs::write(guest_dir.join("track-01-mert.wav"), data(400_000, 4)).unwrap();
+    fs::write(
+        guest_dir.join("session.json"),
+        br#"{"video":true,"tracks":[{"file_name":"track-01-mert.wav"}]}"#,
+    )
+    .unwrap();
+    let segment = data(3_000_000, 5);
+    fs::write(guest_dir.join("video-01-000.mov"), &segment).unwrap();
+    fs::write(
+        guest_dir.join("video.json"),
+        br#"{"state":"finished","segments":[{"file":"video-01-000.mov"}]}"#,
+    )
+    .unwrap();
+    g.upload("s1", guest_dir.clone());
+    h.stop_recording();
+    g.finish_upload("s1");
+    let mut seen = Vec::new();
+    wait_until("transfer done", || done_event(&h, &mut seen));
+    let states: Vec<&str> = seen
+        .iter()
+        .filter_map(|e| match e {
+            HostEvent::GuestTransfer { state, .. } => Some(state.as_str()),
+            _ => None,
+        })
+        .collect();
+    let audio = states.iter().position(|s| *s == "audio_done");
+    assert!(audio.is_some_and(|i| i < states.len() - 1), "{states:?}");
+    assert_eq!(
+        fs::read(landed(&host_dir).join("video-01-000.mov")).unwrap(),
+        segment
+    );
+    let mut progress = Vec::new();
+    wait_until("guest sees done", || {
+        progress.extend(g.poll_events());
+        progress
+            .iter()
+            .any(|e| matches!(e, GuestEvent::TransferProgress { done: true, .. }))
+    });
+    assert!(progress.iter().any(|e| matches!(
+        e,
+        GuestEvent::TransferProgress { audio_done: true, video_total_bytes, .. } if *video_total_bytes > 3_000_000
+    )), "{progress:?}");
+}

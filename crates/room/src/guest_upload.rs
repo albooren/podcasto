@@ -32,13 +32,16 @@ struct Upload {
     paused_until: Option<Instant>,
     finish_retry_at: Option<Instant>,
     failed: Option<String>,
-    reported: Option<(u64, u64, bool, bool)>,
+    reported: Option<Reported>,
     added_at: Instant,
     /// Header, length and hash of finished files: hashing gigabytes once is enough.
     finish_cache: HashMap<String, FinishInfo>,
 }
 
 pub(crate) type FinishInfo = (Vec<u8>, u64, [u8; 32]);
+
+/// Last progress sent: audio acked/total, video acked/total, audio done, done, failed.
+type Reported = ((u64, u64), (u64, u64), bool, bool, bool);
 
 impl Upload {
     /// Bytes per second for the next chunk; `None` once the take is finished.
@@ -170,6 +173,11 @@ impl Uploads {
 
     /// The next thing to do. Reads at most one chunk from disk.
     pub fn next_action(&mut self, now: Instant) -> Action {
+        // Video never competes with a live take for the uplink.
+        let recording = self.list.iter().any(|u| !u.outbox.is_finished());
+        for u in &mut self.list {
+            u.outbox.set_allow_video(!recording);
+        }
         for u in &mut self.list {
             if !u.active(now) {
                 continue;
@@ -235,7 +243,15 @@ impl Uploads {
                 continue;
             }
             let (acked, total) = u.outbox.progress();
-            let now_state = (acked, total, done, failed);
+            let (video_acked, video_total) = u.outbox.video_progress();
+            let audio_done = u.outbox.audio_done();
+            let now_state = (
+                (acked, total),
+                (video_acked, video_total),
+                audio_done,
+                done,
+                failed,
+            );
             if u.reported == Some(now_state) {
                 continue;
             }
@@ -244,6 +260,9 @@ impl Uploads {
                 session_id: u.session_id.clone(),
                 acked_bytes: acked,
                 total_bytes: total,
+                video_acked_bytes: video_acked,
+                video_total_bytes: video_total,
+                audio_done,
                 done,
                 failure: u.failed.clone(),
             });
@@ -453,6 +472,65 @@ mod tests {
         match action {
             Action::Finish { cached, .. } => assert_eq!(cached, None),
             _ => panic!("expected a finish"),
+        }
+    }
+
+    fn video_take(dir: &std::path::Path) {
+        std::fs::write(dir.join("track-01-a.wav"), vec![7u8; 1128]).unwrap();
+        std::fs::write(dir.join("session.json"), br#"{"video":true}"#).unwrap();
+        std::fs::write(dir.join("video-01-000.mov"), vec![1u8; 1000]).unwrap();
+    }
+
+    /// Runs one upload to the point where only video is left, acking as the host would.
+    fn audio_through(ups: &mut Uploads, s: &str, t: Instant) -> Vec<String> {
+        let mut sent = Vec::new();
+        for _ in 0..50 {
+            match ups.next_action(t) {
+                Action::Chunk { chunk, .. } => sent.push(chunk.file),
+                Action::Finish { file, .. } => ups.on_state(
+                    s,
+                    &[FileState {
+                        file,
+                        received: 0,
+                        done: true,
+                    }],
+                ),
+                _ => {}
+            }
+        }
+        sent
+    }
+
+    #[test]
+    fn video_waits_until_no_take_records() {
+        let (a, b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        video_take(a.path());
+        std::fs::write(b.path().join("track-01-a.wav"), vec![7u8; 1128]).unwrap();
+        let mut ups = Uploads::default();
+        let t0 = Instant::now();
+        ups.add("s1", a.path().to_path_buf(), t0);
+        ups.finish("s1");
+        ups.add("s2", b.path().to_path_buf(), t0);
+        ups.on_state("s1", &[]);
+        ups.on_state("s2", &[]);
+        let sent = audio_through(&mut ups, "s1", t0);
+        assert!(!sent.iter().any(|f| f.ends_with(".mov")), "{sent:?}");
+        ups.finish("s2");
+        let sent = audio_through(&mut ups, "s1", t0);
+        assert!(sent.contains(&"video-01-000.mov".to_string()), "{sent:?}");
+    }
+
+    #[test]
+    fn video_on_disk_does_not_raise_the_pace() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ups = take(tmp.path(), 1_440_000);
+        std::fs::write(tmp.path().join("video-01-000.mov"), vec![1u8; 50_000_000]).unwrap();
+        let t0 = Instant::now();
+        ups.add("s", tmp.path().to_path_buf(), t0);
+        ups.on_state("s", &[]);
+        match ups.next_action(t0 + Duration::from_secs(10)) {
+            Action::Chunk { pace, .. } => assert_eq!(pace, Some(288_000)),
+            _ => panic!("expected a chunk"),
         }
     }
 }

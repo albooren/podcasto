@@ -353,3 +353,52 @@ fn merge_places_a_real_guest_take_by_clock() {
     eprintln!("offset {got:.3} ms, expected {expected_ms:.3} ms, {g}");
     assert!((got - expected_ms).abs() < 5.0, "{report}");
 }
+
+#[test]
+fn guest_video_consent_cap_and_state_travel_with_the_take() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, guest, _) = setup(tmp.path());
+    guest.cmd(json!({ "cmd": "set_video", "enabled": true }));
+    host.cmd(json!({ "cmd": "start_recording", "session_id": "v1", "video_max": "1080p" }));
+    let rec = wait("guest recording", || {
+        let v = guest.poll();
+        v["recording"]["dir"]
+            .is_string()
+            .then(|| v["recording"].clone())
+    });
+    assert_eq!(rec["video_max"], "1080p", "{rec}");
+    assert_eq!(rec["video"], true, "{rec}");
+    guest.cmd(json!({ "cmd": "video_status", "text": "kaydediyor 1080p" }));
+    let mut hseen = Vec::new();
+    wait("video state at host", || {
+        hseen.extend(host.events());
+        hseen
+            .iter()
+            .find(|e| e["type"] == "guest_status" && e["video"] == "kaydediyor 1080p")
+            .cloned()
+    });
+    host.cmd(json!({ "cmd": "stop_recording" }));
+    let dir = rec["dir"].as_str().unwrap().to_owned();
+    let manifest = wait("finished manifest", || {
+        let m: Value = serde_json::from_slice(
+            &std::fs::read(std::path::Path::new(&dir).join("session.json")).ok()?,
+        )
+        .ok()?;
+        (m["state"] == "finished").then_some(m)
+    });
+    assert_eq!(manifest["video"], true);
+}
+
+#[test]
+fn without_video_consent_the_take_promises_no_video() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (host, guest, _) = setup(tmp.path());
+    host.cmd(json!({ "cmd": "start_recording", "session_id": "v2", "video_max": "4k" }));
+    let rec = wait("guest recording", || {
+        let v = guest.poll();
+        v["recording"]["dir"]
+            .is_string()
+            .then(|| v["recording"].clone())
+    });
+    assert_eq!(rec["video"], false, "{rec}");
+}

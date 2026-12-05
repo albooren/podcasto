@@ -59,6 +59,10 @@ pub enum ControlMsg {
         session_id: String,
         title: String,
         host_start_ns: u64,
+        /// Highest video quality for this take (`4k`, `1080p` or `off`); `None`: the
+        /// host did not say (older host), guests decide alone.
+        #[serde(default)]
+        video_max: Option<String>,
     },
     StopRecording {
         session_id: String,
@@ -103,6 +107,9 @@ pub enum ControlMsg {
         failure: Option<String>,
         /// `recording`, `finished` or `failed`.
         state: String,
+        /// The guest app's video state, shown to the host as is.
+        #[serde(default)]
+        video: Option<String>,
     },
     Ping {
         id: u64,

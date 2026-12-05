@@ -157,3 +157,28 @@ fn scan_and_repair_session_via_ffi() {
         "{repaired}"
     );
 }
+
+#[test]
+fn host_take_can_promise_video() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("video take");
+    let (h, started) = start(json!({ "out_dir": dir, "synthetic": 1, "video": true }));
+    assert!(!h.is_null(), "{started}");
+    take(unsafe { podcasto_stop(h) });
+    let m: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("session.json")).unwrap()).unwrap();
+    assert_eq!(m["video"], true);
+}
+
+#[test]
+fn unknown_video_quality_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = c(&json!({ "bind": "127.0.0.1:0", "title": "x", "min_free_bytes": 0 }).to_string());
+    let mut out: *mut c_char = ptr::null_mut();
+    let room = unsafe { podcasto_room_host_start(cfg.as_ptr(), &mut out) };
+    take(out);
+    let cmd = c(&json!({ "cmd": "start_recording", "session_id": "s", "dir": tmp.path(), "video_max": "8k" }).to_string());
+    let r = take(unsafe { podcasto_room_host_command(room, cmd.as_ptr()) });
+    assert!(r["error"].as_str().unwrap().contains("8k"), "{r}");
+    unsafe { podcasto_room_host_close(room) };
+}

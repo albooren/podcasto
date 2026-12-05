@@ -51,6 +51,7 @@ pub enum GuestEvent {
         session_id: String,
         title: String,
         host_start_ns: u64,
+        video_max: Option<String>,
     },
     StopRecording {
         session_id: String,
@@ -62,12 +63,16 @@ pub enum GuestEvent {
     Disconnected {
         reason: String,
     },
-    /// Upload of a take to the host: data bytes the host confirmed out of those on disk;
-    /// `done` once every file is verified there.
+    /// Upload of a take to the host: audio data bytes the host confirmed out of those on
+    /// disk, the same for video; `audio_done` once the audio and `session.json` are
+    /// verified there, `done` once everything (including promised video) is.
     TransferProgress {
         session_id: String,
         acked_bytes: u64,
         total_bytes: u64,
+        video_acked_bytes: u64,
+        video_total_bytes: u64,
+        audio_done: bool,
         done: bool,
         failure: Option<String>,
     },
@@ -81,6 +86,7 @@ pub struct StatusReport {
     pub dropped_frames: u64,
     pub failure: Option<String>,
     pub state: String,
+    pub video: Option<String>,
 }
 
 #[derive(Default)]
@@ -231,6 +237,7 @@ impl RoomGuest {
                 dropped_frames: s.dropped_frames,
                 failure: s.failure,
                 state: s.state,
+                video: s.video,
             });
         }
     }
@@ -483,10 +490,12 @@ async fn session(shared: &Arc<Shared>) -> Outcome {
                 session_id,
                 title,
                 host_start_ns,
+                video_max,
             } => GuestEvent::StartRecording {
                 session_id,
                 title,
                 host_start_ns,
+                video_max,
             },
             ControlMsg::StopRecording { session_id } => GuestEvent::StopRecording { session_id },
             ControlMsg::Marker { label } => GuestEvent::Marker { label },
