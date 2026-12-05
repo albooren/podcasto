@@ -11,6 +11,7 @@ final class FakeEngine: EngineAPI, @unchecked Sendable {
     var session = FakeSession()
     var sessions: [SessionInfo] = []
     var repaired: [URL] = []
+    var scanError: String?
 
     func devices() throws -> [DeviceInfo] { devicesResult }
 
@@ -24,7 +25,10 @@ final class FakeEngine: EngineAPI, @unchecked Sendable {
         return (StartInfo(dir: config.outDir, channels: 2, device: "MOTIV Mix"), session)
     }
 
-    func scanSessions(root: URL) throws -> [SessionInfo] { sessions }
+    func scanSessions(root: URL) throws -> [SessionInfo] {
+        if let scanError { throw EngineError.engine(scanError) }
+        return sessions
+    }
 
     func repair(dir: URL) throws -> RepairResult {
         repaired.append(dir)
