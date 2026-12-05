@@ -69,7 +69,8 @@ public final class StudioModel: ObservableObject {
     private let makeCamera: () -> any VideoRecorderAPI
     private var rig: [RigCamera] = []
     /// The studio page is on screen (and the app in front): the preview may run.
-    private var previewShown = false
+    /// The studio page is in front and may show the cameras.
+    public private(set) var previewShown = false
     /// Layout cameras opened for the preview, by camera ID; the take records with them.
     private var previewers: [String: any VideoRecorderAPI] = [:]
     @Published private var previewPlan: [PlannedCamera] = []

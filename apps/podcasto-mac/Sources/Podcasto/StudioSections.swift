@@ -43,9 +43,11 @@ struct LocalChannels: View {
         let reading = model.meters.indices.contains(index) ? model.meters[index] : MeterReading()
         let recorded = model.recordChannels.indices.contains(index) ? model.recordChannels[index] : true
         let name = model.channelTitle(index)
+        let named = name != "Kanal \(index + 1)"
+        let device = model.isRecording ? model.recordingDevice : (model.selectedDevice ?? "")
         return PersonStrip(
-            initial: StripStyle.initial(name), tint: StripStyle.tint(index), name: name,
-            subtitle: "Kanal \(index + 1)" + (model.isRecording ? " · \(model.recordingDevice)" : ""),
+            initial: named ? StripStyle.initial(name) : "\(index + 1)", tint: StripStyle.tint(index), name: name,
+            subtitle: named ? "Kanal \(index + 1)" + (device.isEmpty ? "" : " · \(device)") : (device.isEmpty ? "Adsız kanal" : device),
             border: model.isRecording && reading.level > StripStyle.talkingDB ? Theme.ok : .white.opacity(0.06),
             compact: compact
         ) {
@@ -371,7 +373,7 @@ struct ReadyChecklist: View {
             : model.takeRecordsVideo
                 ? ("Kameralar", "\(model.recordedCameraCount) kamera · \(model.videoPreset.title)", .ok)
                 : ("Kameralar", "Hiçbir kamera kayda dahil değil", .warn)
-        let disk: (String, String, State) = ("Disk", model.diskLeft.map { "\($0) yer var" } ?? "—", .ok)
+        let disk: (String, String, State) = model.diskLeft.map { ("Disk", "\($0) yer var", .ok) } ?? ("Disk", "Bilinmiyor", .off)
         return [input, guests, cameras, disk]
     }
 }

@@ -102,7 +102,7 @@ private struct CameraTiles: View {
         } else if model.cameraTiles.isEmpty {
             // The camera is opening (or no camera records this take): keep the place.
             if !model.isRecording {
-                placeholder(systemImage: "video", text: "Kamera açılıyor…")
+                placeholder(systemImage: "video", text: model.previewShown ? "Kamera açılıyor…" : "Önizleme kapalı; Podcasto öne gelince açılır")
             }
         } else {
             VStack(spacing: 8) {
