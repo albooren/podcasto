@@ -77,7 +77,9 @@ public final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBufferD
     public func open(cameraID: String?, preset: VideoPreset) throws(VideoCaptureError) -> VideoSettings {
         close()
         guard AVCaptureDevice.authorizationStatus(for: .video) == .authorized else { throw .denied }
-        let device = cameraID.flatMap { AVCaptureDevice(uniqueID: $0) } ?? AVCaptureDevice.default(for: .video)
+        // A chosen camera that is gone is an error, never the default camera instead: that
+        // could film someone who did not consent.
+        let device = cameraID.map { AVCaptureDevice(uniqueID: $0) } ?? AVCaptureDevice.default(for: .video)
         guard let device else { throw .noCamera }
         guard let (format, fps) = pickFormat(device.formats, preset: preset) else {
             throw .noFormat(device.localizedName)
@@ -115,9 +117,9 @@ public final class VideoCapture: NSObject, AVCaptureVideoDataOutputSampleBufferD
     }
 
     /// Frames go to a new writer in `dir` until `stopRecording`.
-    public func startRecording(dir: URL) -> SegmentWriter? {
+    public func startRecording(dir: URL, camera: Int = 1) -> SegmentWriter? {
         guard let settings else { return nil }
-        let w = SegmentWriter(dir: dir, settings: settings)
+        let w = SegmentWriter(dir: dir, camera: camera, settings: settings)
         lock.withLock { writer = w }
         return w
     }

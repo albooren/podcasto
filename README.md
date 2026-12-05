@@ -15,7 +15,7 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 - **Podcasto.app:** yerel kayıt için stüdyo penceresi (SwiftUI). Kanal başına seviye göstergesi, kayıt sağlığı, işaretler (⌘M), basılı tutarak durdurma, yarım kalan kayıtları onarma.
 - **Yerel kayıt çekirdeği** (Rust) ve onu kullanan `podcasto` komut satırı aracı.
 
-> **Durum:** Erken geliştirme. Yerel ses kaydı çalışıyor ve CLI ile gerçek mikrofonla doğrulandı. Stüdyo uygulaması test sesiyle denendi; imzalı uygulamayla gerçek mikrofon kaydı henüz denenmedi. Uzak katılım, aktarım, birleştirme ve yerel video kaydı eklendi; bunlar otomatik testlerle ve tek Mac üzerinde denendi, iki gerçek Mac ve gerçek kamerayla denenmedi. Bkz. [Bilinen sınırlar](#bilinen-sınırlar) ve [Yol haritası](#yol-haritası).
+> **Durum:** Erken geliştirme. Yerel ses kaydı çalışıyor ve CLI ile gerçek mikrofonla doğrulandı. Stüdyo uygulaması test sesiyle denendi; imzalı uygulamayla gerçek mikrofon kaydı henüz denenmedi. Uzak katılım, aktarım, birleştirme, yerel video kaydı ve aynı oda / çoklu kamera eklendi; bunlar otomatik testlerle ve tek Mac üzerinde denendi, iki gerçek Mac ve gerçek kamerayla denenmedi. Bkz. [Bilinen sınırlar](#bilinen-sınırlar) ve [Yol haritası](#yol-haritası).
 
 ---
 
@@ -28,6 +28,7 @@ Bu depo şu an projenin ilk parçalarını içeriyor:
 - [Uzak katılım](#uzak-katılım)
 - [Birleştirme](#birleştirme)
 - [Video](#video)
+- [Aynı oda, birden çok kamera](#aynı-oda-birden-çok-kamera)
 - [Hızlı başlangıç (CLI)](#hızlı-başlangıç-cli)
 - [Komutlar](#komutlar)
 - [Oturum klasörü](#oturum-klasörü)
@@ -246,6 +247,33 @@ Parça gizli bir adla yazılır ve tamamlanınca adlandırılır; çökme en ço
 **Aktarım sırası:** Önce sesler, sonra `session.json`, sonra görüntü parçaları, en son `video.json`. Görüntü yalnızca o Mac'te kayıt yokken gönderilir; bir sonraki kaydın canlı görüşmesiyle yarışmaz. Host önce "Ses teslim alındı ✓ · görüntü geliyor", görüntü de bitince "Teslim alındı ✓" gösterir. Birleştirme ses gelmişse uyarmaz, görüntü sonra gelirse yeniden birleştirilebilir. Ev bağlantısında saatlerce sürebilir; uygulama kapanırsa yarım kalan gönderim kaldığı yerden devam etmez (ayrılırken uyarılır).
 
 **Birleştirmede:** Her parçanın ilk karesi, o kişinin kendi ses zaman çizgisine, oradan sesin hizalamasıyla host'un zaman çizgisine çevrilir. Dudak senkronu yalnızca o kişinin Mac'ine bağlıdır. Rapor kişi başına görüntüyü listeler; söz verilip gelmeyen, durmuş ya da geri çekilmiş görüntü sorun satırı olarak yazılır.
+
+## Aynı oda, birden çok kamera
+
+İki ya da daha çok kişi aynı odada, tek ses kartıyla kaydettiğinde bütün mikrofonlar ses kartının tek saatiyle örneklenir; ses hizalaması gerekmez. Kameralar host'un Mac'ine bağlanır: her kişiye bir yakın kamera, isteğe bağlı bir genel plan.
+
+**Stüdyo düzeni** (stüdyo başlığındaki düğme, kayıt dışındayken):
+- Her giriş kanalı bir kişidir (kanal etiketi kişinin adıdır). Her kişi için yakın kamera seçilir ya da "Yok" bırakılır. İki kişi aynı kamerayı paylaşabilir (ikili çekim).
+- "Görüntü kaydına izin veriyor" kutusu: izin vermeyen kişinin yakın kamerası hiç açılmaz. Bu kamera başka birinin de yakın kamerasıysa (ikili çekim) o da kaydedilmez ve düzen bunu söyler. Genel plan onu da çekiyorsa uyarılır ("Deniz görüntü kaydına izin vermedi, Kamera C onu da çekiyor."); "Genel planı kaydet" kapatılabilir.
+- Her kamera için gecikme (ms): HDMI üzerinden gelen görüntü sesten geç kalır; birleştirme bu kadar öne alır.
+- Yük tahmini: "3 kamera · 4K · saatte ~41 GB". 4K'da 2'den fazla kamerada USB ve kodlama kapasitesi uyarısı.
+- Düzen saklanır; bir sonraki açılışta aynıdır. Düzende kamera varsa Ayarlar'daki tek kamera seçimi hiç kullanılmaz, düzenin kameralarından hiçbiri kaydedilemese bile.
+
+**Kayıt:** Her kamera kendi dosyalarına yazar: `video.json` / `video-01-…` (1. kamera), `video-02.json` / `video-02-…` (2. kamera) ve devamı. Kayıt başında `duzen.json` yazılır. Düzende seçili ama bağlı olmayan kameranın yerine başka kamera açılmaz; onun `video-NN.json` dosyası "Kamera bağlı değil." der. Bir kamera açılamaz ya da koparsa yalnızca o durur; diğerleri ve ses sürer. Stüdyo, kayıt sırasında ve kayıttan sonra hangisinin neden durduğunu yazar.
+
+**Birleştirmede:** Her kamera ayrı bir şeritte ("Deniz · yakın", "Genel plan"). En az iki kamera şeridi varsa (uzak konukların kameraları dahil) otomatik bir kurgu da önerilir:
+
+| Durum | Plan |
+|---|---|
+| Biri en az 0,8 sn konuşuyor | O kişinin yakın kamerası |
+| İki kişi 1 sn'den uzun aynı anda konuşuyor | Genel plan |
+| 2 sn sessizlik | Genel plan |
+| 0,8 sn'den kısa sesler ("hı hı", gülme) | Plan değişmez |
+| En kısa plan | 2,5 sn |
+| Genel plan yok | Son konuşanda kalır |
+| Kameranın o anda görüntüsü yok (koptu, geç başladı) | O kamera seçilmez; genel plan ya da görüntüsü olan bir kamera |
+
+Konuşma, her kişinin hizalanmış izinden 50 ms'lik pencerelerle bulunur. Bir pencere, izin kendi gürültü tabanının 12 dB üstündeyse, -50 dBFS'i aşıyorsa ve o anda en yüksek izin 10 dB yakınındaysa konuşmadır. Böylece sabit uğultu ve öteki konuşanın bu mikrofona sızan sesi konuşma sayılmaz. Uzak konuklar kendi kameralarıyla kurguya girer. Kurgu `proje.fcpxml`'de ikinci bir proje ("Program (otomatik)", altında `karisim.wav`) ve `gecisler.txt` (zaman ve kamera listesi) olarak yazılır. Birleştirme panelinde "Otomatik kurgu: 37 geçiş" satırı görünür.
 
 ## Hızlı başlangıç (CLI)
 
@@ -468,13 +496,16 @@ crates/merge/                 birleştirme: hizalama, drift düzeltme, teslim pa
   src/package.rs              teslim/ klasörü, rapor
   src/video.rs                görüntü parçalarının zaman çizgisindeki yeri
   src/fcpxml.rs               proje.fcpxml (Final Cut Pro / DaVinci Resolve)
+  src/layout.rs               duzen.json: kişiler, kameralar, gecikmeler
+  src/program.rs              konuşma algılama ve otomatik kurgu
 crates/podcasto-ffi/          uygulama için C arayüzü (JSON), include/podcasto.h
   src/room.rs                 oda tutamaçları, konuğun komutla başlayan yerel kaydı
 apps/podcasto-mac/            Podcasto.app (SwiftPM, macOS 14+)
   Sources/CPodcasto/          C modülü: başlık dosyası, Rust kütüphanesine bağlantı
   Sources/PodcastoKit/        FFI sarmalayıcı, modeller, StudioModel, seviye göstergesi,
                               RoomModel / JoinModel, canlı ses (Opus, jitter tamponu),
-                              kamera (VideoCapture, SegmentWriter, video.json)
+                              kamera (VideoCapture, SegmentWriter, video.json),
+                              stüdyo düzeni (StudioLayout)
   Sources/Podcasto/           SwiftUI pencereleri
   Resources/Info.plist        uygulama Info.plist'i
 apps/podcasto-cli/            `podcasto` komut satırı aracı
@@ -555,6 +586,7 @@ afinfo ~/Desktop/podcasto-test/track-01-ch1.wav
 - **Canlı ses:** Görüşme sistemin varsayılan aygıtlarını kullanır; ses kartıyla kayıt yapan bir host, görüşme için de o kartı Sistem Ayarları'nda varsayılan yapmalıdır. Canlı ses motoru otomatik test edilmiyor (codec, tampon ve karıştırma test ediliyor); uçtan uca ağ akışı Rust testleriyle doğrulanıyor.
 - **Konuk işaretleri:** Host'un işaretleri konuk kaydına eklendiği anda yazılır; sonradan yazılan not konuğa gitmez.
 - **Video:** Görüşmede canlı görüntü yok; konuk yalnızca kendi önizlemesini, host konuğun görüntü durumunu görür. Kamera yakalama (AVCaptureSession, biçim seçimi, kare hızı kilidi) otomatik test edilmiyor, çünkü testte kamera açmak izin ister ya da takılır; parça yazıcı sentetik karelerle test ediliyor. Gerçek kamerayla uzun kayıt ve parça sınırlarında kare kaybı denenmedi. `proje.fcpxml` yalnızca yapısal olarak (XML, kare ızgarası, URL'ler) doğrulandı; Final Cut Pro ya da DaVinci Resolve'a aktarılarak denenmedi. 29,97 fps kameralar 30 fps ızgaraya yerleşir, kurgu programı uyarlar.
+- **Aynı oda:** Canlı program görüntüsü ve kayıt sırasında elle geçiş yok; kurgu kayıttan sonra hesaplanır. Kamera gecikmesi elle girilir (senkron testi yok). Kameranın HDMI üzerinden gelen kendi sesi kaydedilmez. Mikrofonlar arası sızma azaltılmaz: izler ham kalır, karışımda sızma işlenmez. Konuşma algılama sızmayı en yüksek ize göre ayırır; iki kişi aynı yükseklikte konuşurken ve çok sızan odalarda yanılabilir (yakın, dinamik mikrofon önerilir). Odadaki mikrofonlar uzak konuğa gitmez; canlı görüşme sistemin varsayılan girişini kullanır. Birden çok kameranın aynı anda kaydı ve USB yükü gerçek kameralarla denenmedi; otomatik kurgu sentetik seslerle test edildi.
 - **Aktarımın sürdürülmesi:** Uygulama yeniden açıldığında ya da oda kapandığında yarım kalan aktarım devam etmez; dosyalar konuğun Mac'inde kalır ve elle gönderilir.
 
 ## Yol haritası
@@ -568,7 +600,7 @@ Tasarım, akışlar ve edge case'ler [`claudedocs/ux-tasarim.html`](claudedocs/u
    - Kamera kapat; talkback, solo, işaret koyma.
 4. **Arka planda aktarım:** Hazır, bkz. [Aktarım](#aktarım).
 5. **Birleştirme:** Saat senkronu ve drift düzeltmesiyle hizalama ve teslim paketi hazır, bkz. [Birleştirme](#birleştirme). Canlı kopya ile çapraz korelasyon ve "canlı kopyayla tamamla" sonraki sürümde.
-6. **Aynı oda kurulumları:** Tek bir ses kartı, birden fazla kamera (yakın planlar ve genel plan), otomatik kamera geçişi.
+6. **Aynı oda kurulumları:** Stüdyo düzeni, birden çok kamera ve konuşana göre otomatik kurgu hazır, bkz. [Aynı oda](#aynı-oda-birden-çok-kamera). Canlı program görüntüsü, otomatik senkron testi ve sızma azaltma sonraki sürümde.
 7. **Masaüstü arayüzü:** Host stüdyosu, konuk paneli ve konuğun bekleme odası hazır (Podcasto.app).
 
 ## Katkı

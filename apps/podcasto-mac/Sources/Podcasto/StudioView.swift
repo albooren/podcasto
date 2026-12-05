@@ -34,12 +34,14 @@ struct StudioView: View {
                         ChannelsPanel(model: model)
                             .frame(maxWidth: .infinity)
                         VStack(spacing: 14) {
-                            if model.isRecording, let session = model.video.previewSession {
-                                CameraPreview(session: session)
-                                    .frame(height: 158)
-                                    .background(.black)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
-                                    .accessibilityLabel("Kamera önizlemesi")
+                            if model.isRecording {
+                                ForEach(Array(model.previewSessions.enumerated()), id: \.offset) { _, session in
+                                    CameraPreview(session: session)
+                                        .frame(height: 158)
+                                        .background(.black)
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .accessibilityLabel("Kamera önizlemesi")
+                                }
                             }
                             GuestsPanel(room: room, studio: model)
                             HealthPanel(model: model)
@@ -78,6 +80,7 @@ struct StudioView: View {
 
 private struct HeaderBar: View {
     @ObservedObject var model: StudioModel
+    @State private var showLayout = false
 
     var body: some View {
         HStack(spacing: 14) {
@@ -92,6 +95,17 @@ private struct HeaderBar: View {
                 .foregroundStyle(model.isRecording ? Theme.text : Theme.muted)
                 .accessibilityLabel("Geçen süre \(model.elapsed)")
             Tally(model: model)
+            if !model.isRecording {
+                Button {
+                    showLayout = true
+                } label: {
+                    Label("Stüdyo düzeni", systemImage: "rectangle.3.group")
+                }
+                .help("Kişiler, kameralar ve genel plan")
+                .sheet(isPresented: $showLayout) {
+                    StudioLayoutView(model: model) { showLayout = false }
+                }
+            }
             if model.isRecording {
                 Button {
                     model.addMarker()

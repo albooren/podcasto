@@ -59,6 +59,18 @@ public final class MergeModel: ObservableObject {
         return report.sources.map(Self.line) + report.video.map(Self.videoLine)
     }
 
+    public var programText: String? {
+        guard case .done(let report) = state else { return nil }
+        return Self.programLine(report.program)
+    }
+
+    /// "Otomatik kurgu: 37 geçiş · …".
+    public nonisolated static func programLine(_ p: MergeProgram?) -> String? {
+        guard let p else { return nil }
+        guard p.cuts > 0 else { return "Otomatik kurgu: geçiş yok (konuşma bulunamadı ya da tek kamera)" }
+        return "Otomatik kurgu: \(p.cuts) geçiş · \"Program (otomatik)\" proje.fcpxml'de, liste gecisler.txt'de"
+    }
+
     /// "Deniz görüntüsü · 3 bölüm · 0:01,5'ten başlıyor".
     public nonisolated static func videoLine(_ v: MergeVideo) -> String {
         guard v.segments > 0 else { return "\(v.person) görüntüsü · bölüm yok" }

@@ -309,7 +309,7 @@ public final class SegmentWriter: @unchecked Sendable {
 
     private func save() {
         guard let data = try? state.encoded() else { return }
-        try? data.write(to: dir.appendingPathComponent(VideoManifest.fileName), options: .atomic)
+        try? data.write(to: dir.appendingPathComponent(VideoManifest.fileName(camera: camera)), options: .atomic)
     }
 
     private func closed() async {

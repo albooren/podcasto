@@ -58,6 +58,22 @@ public struct MergeVideo: Codable, Equatable, Sendable {
     }
 }
 
+/// The automatic program cut.
+public struct MergeProgram: Codable, Equatable, Sendable {
+    public struct Share: Codable, Equatable, Sendable {
+        public var label: String
+        public var seconds: Double
+    }
+
+    public var cuts: Int
+    public var shots: [Share]
+
+    public init(cuts: Int, shots: [Share]) {
+        self.cuts = cuts
+        self.shots = shots
+    }
+}
+
 /// What `podcasto_merge` wrote to `teslim/`.
 public struct MergeReport: Codable, Equatable, Sendable {
     public var dir: String
@@ -71,9 +87,10 @@ public struct MergeReport: Codable, Equatable, Sendable {
     public var video: [MergeVideo]
     /// `proje.fcpxml` (Final Cut Pro / DaVinci Resolve).
     public var timeline: String?
+    public var program: MergeProgram?
 
     enum CodingKeys: String, CodingKey {
-        case dir, lengthS, sources, problems, loudness, lufsTarget, truePeakTarget, video, timeline
+        case dir, lengthS, sources, problems, loudness, lufsTarget, truePeakTarget, video, timeline, program
     }
 
     public init(from decoder: Decoder) throws {
@@ -87,11 +104,13 @@ public struct MergeReport: Codable, Equatable, Sendable {
         truePeakTarget = try c.decode(Double.self, forKey: .truePeakTarget)
         video = try c.decodeIfPresent([MergeVideo].self, forKey: .video) ?? []
         timeline = try c.decodeIfPresent(String.self, forKey: .timeline)
+        program = try c.decodeIfPresent(MergeProgram.self, forKey: .program)
     }
 
     public init(dir: String, lengthS: Double, sources: [MergeSource], problems: [String],
                 loudness: MergeLoudness, lufsTarget: Double, truePeakTarget: Double,
-                video: [MergeVideo] = [], timeline: String? = nil) {
+                video: [MergeVideo] = [], timeline: String? = nil, program: MergeProgram? = nil) {
+        self.program = program
         self.video = video
         self.timeline = timeline
         self.dir = dir

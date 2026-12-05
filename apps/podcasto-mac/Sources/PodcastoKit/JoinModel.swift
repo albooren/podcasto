@@ -126,7 +126,7 @@ public final class JoinModel: ObservableObject {
         videoTask = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            switch await video.start(dir: dir, preset: preset, cameraID: camera) {
+            switch await video.start(dir: dir, preset: preset, cameraID: camera, index: 1) {
             case .recording:
                 videoRecording = true
                 videoText = "Görüntün kaydediliyor · \(preset.title)"

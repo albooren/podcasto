@@ -49,6 +49,10 @@ pub struct VideoSegment {
 #[derive(Debug, Clone)]
 pub struct Clip {
     pub person: String,
+    /// The camera's number on its Mac (`video-NN-…`).
+    pub camera: u32,
+    /// Lane name: "Deniz", "Deniz · yakın", "Genel plan".
+    pub label: String,
     pub path: PathBuf,
     pub start_s: f64,
     pub duration_s: f64,
@@ -61,7 +65,12 @@ pub struct Clip {
 #[derive(Debug, Clone, Serialize)]
 pub struct VideoReport {
     pub person: String,
+    /// Camera name as the Mac reported it.
     pub camera: String,
+    /// The camera's number on its Mac.
+    pub index: u32,
+    /// Lane name in `proje.fcpxml`.
+    pub label: String,
     pub segments: usize,
     /// Package time of the first segment.
     pub start_s: f64,
@@ -80,30 +89,94 @@ pub fn is_segment_name(name: &str) -> bool {
     b.len() == 6 && b[2] == b'-' && b[..2].iter().chain(&b[3..]).all(u8::is_ascii_digit)
 }
 
-/// The person's video, if any: clips on the host timeline, a report line, and problems.
+/// The camera manifests in a folder: `video.json` is camera 1, `video-NN.json` camera NN.
+pub fn manifests(dir: &Path) -> Vec<(u32, PathBuf)> {
+    let mut out: Vec<(u32, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let index = if name == VIDEO_MANIFEST {
+                1
+            } else {
+                let n = name.strip_prefix("video-")?.strip_suffix(".json")?;
+                if n.len() != 2 || !n.bytes().all(|b| b.is_ascii_digit()) {
+                    return None;
+                }
+                n.parse().ok().filter(|n| *n > 1)?
+            };
+            Some((index, e.path()))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Lane label and delay (seconds) for a camera number, when a studio layout names it.
+pub type Labels<'a> = &'a dyn Fn(u32) -> Option<(String, f64)>;
+
+/// The person's cameras: clips on the host timeline and a report line per camera.
 pub fn place_person(
     person: &str,
     dir: &Path,
     audio: &SessionManifest,
     placement: Placement,
+    labels: Labels,
+    problems: &mut Vec<String>,
+) -> Vec<(Vec<Clip>, VideoReport)> {
+    let found = manifests(dir);
+    if found.is_empty() && audio.video {
+        problems.push(format!(
+            "{person}: görüntü henüz gelmedi; zaman çizgisine girmedi."
+        ));
+    }
+    found
+        .into_iter()
+        .filter_map(|(index, path)| {
+            let (label, delay) = labels(index).unwrap_or_else(|| {
+                let name = if index == 1 {
+                    person.to_string()
+                } else {
+                    format!("{person} {index}")
+                };
+                (name, 0.0)
+            });
+            let cam = Camera {
+                index,
+                label,
+                delay,
+            };
+            place_camera(&cam, &path, dir, audio, placement, problems)
+        })
+        .collect()
+}
+
+struct Camera {
+    index: u32,
+    label: String,
+    delay: f64,
+}
+
+fn place_camera(
+    cam: &Camera,
+    path: &Path,
+    dir: &Path,
+    audio: &SessionManifest,
+    placement: Placement,
     problems: &mut Vec<String>,
 ) -> Option<(Vec<Clip>, VideoReport)> {
-    let path = dir.join(VIDEO_MANIFEST);
-    if !path.exists() {
-        if audio.video {
-            problems.push(format!(
-                "{person}: görüntü henüz gelmedi; zaman çizgisine girmedi."
-            ));
-        }
-        return None;
-    }
-    let video: VideoManifest = match fs::read(&path)
+    let person = cam.label.as_str();
+    let video: VideoManifest = match fs::read(path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
     {
         Some(v) => v,
         None => {
-            problems.push(format!("{person}: video.json okunamadı."));
+            problems.push(format!(
+                "{person}: {} okunamadı.",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
             return None;
         }
     };
@@ -158,8 +231,10 @@ pub fn place_person(
             .unwrap_or(s.frames as f64 / fps);
         clips.push(Clip {
             person: person.to_string(),
+            camera: cam.index,
+            label: cam.label.clone(),
             path: file,
-            start_s: host_frame / f64::from(SAMPLE_RATE),
+            start_s: host_frame / f64::from(SAMPLE_RATE) - cam.delay,
             duration_s: span_s,
             width: video.width,
             height: video.height,
@@ -169,6 +244,8 @@ pub fn place_person(
     let report = VideoReport {
         person: person.to_string(),
         camera: video.camera.clone(),
+        index: cam.index,
+        label: cam.label.clone(),
         segments: clips.len(),
         start_s: clips.first().map_or(0.0, |c| c.start_s),
         state: video.state.clone(),

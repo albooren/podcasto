@@ -87,3 +87,18 @@ final class MergeVideoLineTests: XCTestCase {
         XCTAssertNil(r.timeline)
     }
 }
+
+@MainActor
+final class MergeProgramLineTests: XCTestCase {
+    func testProgramLine() throws {
+        let json = #"{"dir":"/t","length_s":1,"sources":[],"problems":[],"loudness":{"gain_db":0,"limited_by_peak":false,"lufs_after":null,"true_peak_after_db":null},"lufs_target":-16,"true_peak_target":-1,"video":[],"program":{"cuts":37,"shots":[{"label":"Genel plan","seconds":12.5}]}}"#
+        let d = JSONDecoder()
+        d.keyDecodingStrategy = .convertFromSnakeCase
+        let r = try d.decode(MergeReport.self, from: Data(json.utf8))
+        XCTAssertEqual(MergeModel.programLine(r.program),
+                       "Otomatik kurgu: 37 geçiş · \"Program (otomatik)\" proje.fcpxml'de, liste gecisler.txt'de")
+        XCTAssertNil(MergeModel.programLine(nil))
+        XCTAssertEqual(MergeModel.programLine(MergeProgram(cuts: 0, shots: [])),
+                       "Otomatik kurgu: geçiş yok (konuşma bulunamadı ya da tek kamera)")
+    }
+}
