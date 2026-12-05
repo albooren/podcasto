@@ -47,8 +47,11 @@ final class FakeSession: RecordingSession {
                        diskFreeBytes: 288_000 * 3600, diskSecondsLeft: 3600)
     }
 
+    var statusError: EngineError?
+
     func status() throws -> RecorderStatus {
-        statuses.isEmpty ? Self.status() : statuses.removeFirst()
+        if let statusError { throw statusError }
+        return statuses.isEmpty ? Self.status() : statuses.removeFirst()
     }
 
     func addMarker(_ label: String) throws -> MarkerInfo {

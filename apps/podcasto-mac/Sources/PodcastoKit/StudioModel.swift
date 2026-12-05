@@ -37,6 +37,10 @@ public final class StudioModel: ObservableObject {
     private var session: (any RecordingSession)?
     private var ballistics: [MeterBallistics] = []
     private var lastTick: Date?
+    private var activity: (any NSObjectProtocol)?
+
+    /// True while a recording holds off idle sleep and App Nap.
+    public var isPreventingSleep: Bool { activity != nil }
 
     public init(engine: any EngineAPI = FFIEngine(), defaults: UserDefaults = .standard, synthetic: Int? = nil) {
         self.engine = engine
@@ -123,6 +127,10 @@ public final class StudioModel: ObservableObject {
             markers = []
             status = nil
             lastTick = now
+            activity = ProcessInfo.processInfo.beginActivity(
+                options: [.userInitiated, .idleSystemSleepDisabled],
+                reason: "Podcasto kayıt yapıyor"
+            )
             phase = .recording
         } catch {
             errorMessage = error.localizedDescription
@@ -143,14 +151,19 @@ public final class StudioModel: ObservableObject {
             meters = s.levels.enumerated().map { i, peak in ballistics[i].update(peak: peak, dt: dt) }
             if !s.running { stop() }
         } catch {
+            // A failed status read says nothing about the recording itself; the writer
+            // keeps going. Only `running == false` ends a take.
             errorMessage = error.localizedDescription
-            stop()
         }
     }
 
     public func stop() {
         guard phase == .recording, let session else { return }
         self.session = nil
+        if let activity {
+            ProcessInfo.processInfo.endActivity(activity)
+            self.activity = nil
+        }
         meters = meters.map { _ in MeterReading() }
         do {
             phase = .finished(try session.stop())

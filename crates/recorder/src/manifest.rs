@@ -23,7 +23,6 @@ pub enum SessionState {
     Failed,
 }
 
-/// Everything later stages (sync, merge) need to know about a local recording.
 /// A point on the session timeline that the host flagged (⌘M in the studio).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Marker {
@@ -32,6 +31,7 @@ pub struct Marker {
     pub label: String,
 }
 
+/// Everything later stages (sync, merge) need to know about a local recording.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionManifest {
     pub format_version: u32,

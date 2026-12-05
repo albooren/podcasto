@@ -93,4 +93,21 @@ final class StudioModelTests: XCTestCase {
         XCTAssertEqual(engine.repaired.map(\.path), ["/x/a"])
         XCTAssertTrue(model.interrupted.isEmpty)
     }
+
+    func testStatusErrorShowsMessageButKeepsRecording() {
+        model.start(now: t0)
+        engine.session.statusError = .malformed("levels")
+        model.tick(now: t0.addingTimeInterval(0.05))
+        XCTAssertEqual(model.phase, .recording)
+        XCTAssertFalse(engine.session.stopped)
+        XCTAssertNotNil(model.errorMessage)
+    }
+
+    func testSleepIsPreventedOnlyWhileRecording() {
+        XCTAssertFalse(model.isPreventingSleep)
+        model.start(now: t0)
+        XCTAssertTrue(model.isPreventingSleep)
+        model.stop()
+        XCTAssertFalse(model.isPreventingSleep)
+    }
 }

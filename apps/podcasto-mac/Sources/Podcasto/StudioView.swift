@@ -1,3 +1,4 @@
+import AppKit
 import AVFoundation
 import PodcastoKit
 import SwiftUI
@@ -49,6 +50,10 @@ struct StudioView: View {
             }
             model.refreshDevices()
             model.scanInterrupted()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            // A newly connected interface shows up when the user comes back to the app.
+            if !model.isRecording { model.refreshDevices() }
         }
         .task(id: model.isRecording) {
             while model.isRecording, !Task.isCancelled {
@@ -129,7 +134,9 @@ private struct Tally: View {
 struct HoldToStopButton: View {
     let onStop: () -> Void
     @State private var hold = HoldToStop()
-    @State private var pressing = false
+    /// Resets on its own when SwiftUI cancels the gesture (focus loss, an alert), so a
+    /// cancelled press can never complete into a stop.
+    @GestureState private var pressing = false
     @State private var progress = 0.0
 
     var body: some View {
@@ -150,27 +157,26 @@ struct HoldToStopButton: View {
         .contentShape(Rectangle())
         .gesture(
             DragGesture(minimumDistance: 0)
-                .onChanged { _ in
-                    guard !pressing else { return }
-                    pressing = true
-                    hold.press(at: Date())
-                    withAnimation(.linear(duration: HoldToStop.duration)) { progress = 1 }
-                }
+                .updating($pressing) { _, state, _ in state = true }
                 .onEnded { _ in
-                    let stop = hold.release(at: Date())
-                    pressing = false
-                    withAnimation(.easeOut(duration: 0.15)) { progress = 0 }
-                    if stop { onStop() }
+                    if hold.release(at: Date()) { onStop() }
                 }
         )
+        .onChange(of: pressing) { _, isPressed in
+            if isPressed {
+                hold.press(at: Date())
+                withAnimation(.linear(duration: HoldToStop.duration)) { progress = 1 }
+            } else {
+                _ = hold.release(at: .distantPast)
+                withAnimation(.easeOut(duration: 0.15)) { progress = 0 }
+            }
+        }
         .task(id: pressing) {
             // Stop as soon as the second is up, without waiting for the release.
             guard pressing else { return }
             try? await Task.sleep(for: .seconds(HoldToStop.duration))
-            if pressing, hold.isComplete(at: Date()) {
+            if !Task.isCancelled, pressing, hold.isComplete(at: Date()) {
                 hold = HoldToStop()
-                pressing = false
-                progress = 0
                 onStop()
             }
         }

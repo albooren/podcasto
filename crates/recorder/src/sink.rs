@@ -64,6 +64,8 @@ impl SinkStats {
         self.peaks
             .iter()
             .map(|p| f32::from_bits(p.swap(0, Ordering::AcqRel)))
+            // A driver glitch can deliver ±inf; report it as full scale (JSON has no inf).
+            .map(|peak| if peak.is_finite() { peak } else { 1.0 })
             .collect()
     }
 
@@ -244,6 +246,12 @@ mod tests {
         assert_eq!(stats.take_peaks(), vec![0.0, 0.0]);
         sink.push_interleaved(&[f32::NAN, 0.3]);
         assert_eq!(stats.take_peaks(), vec![0.0, 0.3]);
+        sink.push_interleaved(&[f32::INFINITY, f32::NEG_INFINITY]);
+        assert_eq!(
+            stats.take_peaks(),
+            vec![1.0, 1.0],
+            "non-finite peaks must stay JSON numbers"
+        );
     }
 
     #[test]

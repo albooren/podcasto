@@ -15,6 +15,13 @@ struct ChannelsPanel: View {
                     Text("Test sesi (\(model.channelCount) kanal)").foregroundStyle(Theme.muted)
                 } else {
                     DevicePicker(model: model)
+                    Button {
+                        model.refreshDevices()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Ses girişlerini yeniden tara")
                 }
             }
             if model.channelCount == 0 && !model.isRecording {
