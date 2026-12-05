@@ -1,0 +1,307 @@
+//! Merge on synthetic sessions: known offsets and drift, the package's shape, problems.
+
+use std::fs;
+use std::path::Path;
+
+use merge::align::{Confidence, Method, place};
+use merge::fit::fit;
+use merge::loudness::gain_for;
+use merge::resample::render;
+use merge::{Options, merge};
+use recorder::manifest::{
+    ClockSample, Marker, RemoteInfo, SessionManifest, SessionState, TimingAnchor,
+};
+use recorder::tracks::TrackSpec;
+
+const T0: u64 = 5_000_000_000_000;
+const G0: u64 = 9_000_000_000_000;
+
+fn manifest(name: &str, frames: u64, timing: Vec<TimingAnchor>) -> SessionManifest {
+    SessionManifest {
+        format_version: 1,
+        title: Some("Bölüm".into()),
+        device: "test".into(),
+        sample_rate: 48_000,
+        bit_depth: 24,
+        tracks: vec![TrackSpec {
+            index: 1,
+            label: name.into(),
+            file_name: format!("track-01-{}.wav", name.to_lowercase()),
+        }],
+        started_at_unix_ms: 1_000_000,
+        first_callback_host_ns: timing.first().map(|a| a.host_ns),
+        frames_written: frames,
+        dropped_frames: 0,
+        gaps: Vec::new(),
+        xruns: 0,
+        markers: Vec::new(),
+        remote: None,
+        timing,
+        state: SessionState::Finished,
+        stop_reason: None,
+    }
+}
+
+/// Anchors once a second for a device running `ppm` fast against its Mac's clock.
+fn anchors(start_ns: u64, seconds: u64, ppm: f64) -> Vec<TimingAnchor> {
+    (0..=seconds)
+        .map(|k| TimingAnchor {
+            frame: k * 48_000,
+            host_ns: start_ns + (k as f64 * 1e9 / (1.0 + ppm * 1e-6)).round() as u64,
+        })
+        .collect()
+}
+
+/// A guest whose first frame is at host time T0 + `start_s`.
+fn guest(frames: u64, start_s: f64, ppm: f64, samples: usize, rtt_ns: u64) -> SessionManifest {
+    let offset = T0 as i64 + (start_s * 1e9) as i64 - G0 as i64;
+    let mut m = manifest("Deniz", frames, anchors(G0, frames / 48_000, ppm));
+    m.remote = Some(RemoteInfo {
+        room_id: "r".into(),
+        participant_id: 1,
+        host_start_ns: T0,
+        clock_offset_ns: Some(offset),
+        clock_rtt_ns: Some(rtt_ns),
+        clock_log: (0..samples as u64)
+            .map(|i| ClockSample {
+                at_ns: G0 + i * 1_000_000_000,
+                offset_ns: offset,
+                rtt_ns,
+            })
+            .collect(),
+    });
+    m
+}
+
+fn write_wav(path: &Path, samples: &[f32]) {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 48_000,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut w = hound::WavWriter::create(path, spec).unwrap();
+    for s in samples {
+        w.write_sample((s * 8_388_607.0).round() as i32).unwrap();
+    }
+    w.finalize().unwrap();
+}
+
+fn read_wav(path: &Path) -> Vec<f32> {
+    hound::WavReader::open(path)
+        .unwrap()
+        .into_samples::<i32>()
+        .map(|s| s.unwrap() as f32 / 8_388_608.0)
+        .collect()
+}
+
+fn session(root: &Path, host: &SessionManifest, host_audio: &[f32]) {
+    fs::create_dir_all(root).unwrap();
+    host.write_atomic(root).unwrap();
+    write_wav(&root.join(&host.tracks[0].file_name), host_audio);
+}
+
+fn add_guest(root: &Path, folder: &str, m: &SessionManifest, audio: &[f32]) {
+    let dir = root.join("konuklar").join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    m.write_atomic(&dir).unwrap();
+    write_wav(&dir.join(&m.tracks[0].file_name), audio);
+}
+
+#[test]
+fn fit_recovers_a_line() {
+    let points: Vec<(f64, f64)> = (0..10).map(|x| (x as f64, 5.0 + 2.0 * x as f64)).collect();
+    let (line, residual) = fit(&points).unwrap();
+    assert!((line.a - 5.0).abs() < 1e-9 && (line.b - 2.0).abs() < 1e-9);
+    assert!(residual < 1e-9);
+    assert!(fit(&points[..1]).is_none());
+}
+
+#[test]
+fn place_known_offset_and_drift() {
+    let host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    let g = guest(10 * 48_000, 1.5, 50.0, 5, 2_000_000);
+    let p = place(&host, &g);
+    assert_eq!(p.method, Method::Clock);
+    assert!((p.offset_frames - 72_000.0).abs() < 1.0, "{p:?}");
+    assert!((p.drift_ppm() - 50.0).abs() < 0.5, "{p:?}");
+    assert_eq!(p.confidence, Confidence::Yuksek);
+    assert!((p.uncertainty_ms.unwrap() - 1.0).abs() < 0.01, "{p:?}");
+}
+
+#[test]
+fn few_samples_or_slow_link_is_medium_confidence() {
+    let host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    let p = place(&host, &guest(10 * 48_000, 1.5, 0.0, 2, 2_000_000));
+    assert_eq!(p.confidence, Confidence::Orta);
+    let p = place(&host, &guest(10 * 48_000, 1.5, 0.0, 5, 40_000_000));
+    assert_eq!(p.confidence, Confidence::Orta);
+}
+
+#[test]
+fn guest_without_clock_uses_wall_clock_and_low_confidence() {
+    let host = manifest("Sen", 10 * 48_000, anchors(T0, 10, 0.0));
+    let mut g = guest(10 * 48_000, 1.5, 0.0, 0, 0);
+    let remote = g.remote.as_mut().unwrap();
+    remote.clock_offset_ns = None;
+    remote.clock_rtt_ns = None;
+    g.started_at_unix_ms = host.started_at_unix_ms + 2_000;
+    let p = place(&host, &g);
+    assert_eq!(
+        (p.method, p.confidence),
+        (Method::WallClock, Confidence::Dusuk)
+    );
+    assert!((p.offset_frames - 96_000.0).abs() < 1.0, "{p:?}");
+    assert!(p.uncertainty_ms.is_none());
+}
+
+#[test]
+fn resample_identity_is_exact() {
+    let x: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.37).sin()).collect();
+    assert_eq!(render(&x, 0.0, 1.0, 1000), x);
+    let shifted = render(&x, 3.0, 1.0, 1000);
+    assert_eq!(&shifted[..3], &[0.0; 3]);
+    assert_eq!(&shifted[3..], &x[..997]);
+}
+
+#[test]
+fn resample_shifted_sine_matches() {
+    let f = 1000.0 / 48_000.0;
+    let x: Vec<f32> = (0..48_000)
+        .map(|i| (2.0 * std::f64::consts::PI * f * i as f64).sin() as f32)
+        .collect();
+    let (offset, ratio) = (10.25, 1.0001);
+    let y = render(&x, offset, ratio, 48_000);
+    let mut worst = 0.0f64;
+    for (n, v) in y.iter().enumerate().skip(64).take(47_000) {
+        let u = (n as f64 - offset) / ratio;
+        let want = (2.0 * std::f64::consts::PI * f * u).sin();
+        worst = worst.max((*v as f64 - want).abs());
+    }
+    assert!(worst < 1e-3, "{worst}");
+}
+
+#[test]
+fn mixdown_limited_by_true_peak() {
+    let mut mix: Vec<f32> = (0..96_000)
+        .map(|i| 0.01 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    mix[50_000] = 1.0;
+    let g = gain_for(-16.0, -1.0, &mix);
+    assert!(g.limited_by_peak, "{g:?}");
+    assert!(g.true_peak_after_db.unwrap() <= -0.9, "{g:?}");
+    let quiet: Vec<f32> = (0..96_000)
+        .map(|i| 0.1 * (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 48_000.0).sin())
+        .collect();
+    let g = gain_for(-16.0, -1.0, &quiet);
+    assert!(!g.limited_by_peak, "{g:?}");
+    assert!((g.lufs_after.unwrap() + 16.0).abs() < 0.1, "{g:?}");
+}
+
+#[test]
+fn merge_writes_equal_length_package() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("2026-12-05 Bölüm");
+    let mut host = manifest("Sen", 96_000, anchors(T0, 2, 0.0));
+    host.markers = vec![Marker {
+        at_frame: 48_000,
+        label: "giriş".into(),
+    }];
+    session(&root, &host, &vec![0.1; 96_000]);
+    add_guest(
+        &root,
+        "01 Deniz",
+        &guest(48_000, 0.5, 0.0, 3, 1_000_000),
+        &vec![0.5; 48_000],
+    );
+
+    let report = merge(&root, &Options::default()).unwrap();
+    let out = root.join("teslim");
+    assert_eq!(report.sources.len(), 2, "{report:?}");
+    assert!(report.problems.is_empty(), "{report:?}");
+    let g = &report.sources[1];
+    assert_eq!(
+        (g.person.as_str(), g.file.as_str()),
+        ("Deniz", "02 Deniz.wav")
+    );
+    assert!((g.offset_ms - 500.0).abs() < 0.05, "{g:?}");
+    for file in ["01 Sen.wav", "02 Deniz.wav", "karisim.wav"] {
+        assert_eq!(read_wav(&out.join(file)).len(), 96_000, "{file}");
+    }
+    let deniz = read_wav(&out.join("02 Deniz.wav"));
+    assert!(deniz[..23_900].iter().all(|s| s.abs() < 1e-3));
+    assert!(deniz[24_100..71_900].iter().all(|s| (s - 0.5).abs() < 1e-3));
+    assert!(deniz[72_100..].iter().all(|s| s.abs() < 1e-3));
+    assert_eq!(
+        read_wav(&out.join("01 Sen.wav")),
+        read_wav(&root.join("track-01-sen.wav"))
+    );
+    let labels = fs::read_to_string(out.join("isaretler.txt")).unwrap();
+    assert_eq!(labels, "1.000000\t1.000000\tgiriş\n");
+    let json: serde_json::Value =
+        serde_json::from_slice(&fs::read(out.join("birlestirme.json")).unwrap()).unwrap();
+    assert_eq!(json["sources"][1]["confidence"], "yüksek");
+}
+
+#[test]
+fn negative_offset_is_trimmed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    session(
+        &root,
+        &manifest("Sen", 48_000, anchors(T0, 1, 0.0)),
+        &vec![0.0; 48_000],
+    );
+    let ramp: Vec<f32> = (0..96_000).map(|i| i as f32 / 200_000.0).collect();
+    add_guest(
+        &root,
+        "01 Deniz",
+        &guest(96_000, -0.5, 0.0, 3, 1_000_000),
+        &ramp,
+    );
+    merge(&root, &Options::default()).unwrap();
+    let deniz = read_wav(&root.join("teslim").join("02 Deniz.wav"));
+    assert_eq!(deniz.len(), 48_000);
+    assert!(
+        (deniz[100] - ramp[24_100]).abs() < 1e-4,
+        "{} vs {}",
+        deniz[100],
+        ramp[24_100]
+    );
+}
+
+#[test]
+fn unfinished_guest_is_listed_as_problem() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    session(
+        &root,
+        &manifest("Sen", 48_000, anchors(T0, 1, 0.0)),
+        &vec![0.0; 48_000],
+    );
+    let mut g = guest(48_000, 0.0, 0.0, 3, 1_000_000);
+    g.state = SessionState::Recording;
+    add_guest(&root, "02 Ali", &g, &vec![0.0; 48_000]);
+    fs::create_dir_all(root.join("konuklar").join("03 Ece")).unwrap();
+    let report = merge(&root, &Options::default()).unwrap();
+    assert_eq!(report.sources.len(), 1);
+    assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
+    assert!(report.problems.iter().any(|p| p.contains("Ali")));
+    assert!(report.problems.iter().any(|p| p.contains("Ece")));
+}
+
+#[test]
+fn rerun_replaces_package_and_refuses_a_take_still_recording() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("s");
+    let mut host = manifest("Sen", 48_000, anchors(T0, 1, 0.0));
+    session(&root, &host, &vec![0.0; 48_000]);
+    merge(&root, &Options::default()).unwrap();
+    fs::write(root.join("teslim").join("eski.txt"), b"x").unwrap();
+    merge(&root, &Options::default()).unwrap();
+    assert!(!root.join("teslim").join("eski.txt").exists());
+    assert!(!root.join("teslim.part").exists());
+    host.state = SessionState::Recording;
+    host.write_atomic(&root).unwrap();
+    assert!(merge(&root, &Options::default()).is_err());
+}
