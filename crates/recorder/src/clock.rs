@@ -19,6 +19,15 @@ fn timebase() -> (u64, u64) {
     })
 }
 
+/// Nanoseconds on `mach_absolute_time` (stops during sleep): the base of CoreAudio host
+/// times and cpal's `StreamInstant`. Only for measuring how long ago such a time was.
+pub fn absolute_now_ns() -> u64 {
+    // SAFETY: `mach_absolute_time` has no preconditions.
+    let ticks = unsafe { mach2::mach_time::mach_absolute_time() };
+    let (numer, denom) = timebase();
+    (u128::from(ticks) * u128::from(numer) / u128::from(denom)) as u64
+}
+
 /// Nanoseconds on the monotonic, sleep-inclusive host clock.
 pub fn now_ns() -> u64 {
     // SAFETY: `mach_continuous_time` has no preconditions.

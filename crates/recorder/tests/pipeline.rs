@@ -561,6 +561,7 @@ fn remote_info_and_clock_are_saved() {
             host_start_ns: 777,
             clock_offset_ns: None,
             clock_rtt_ns: None,
+            clock_log: Vec::new(),
         }),
         ..config(out.clone(), &[])
     };
@@ -574,4 +575,59 @@ fn remote_info_and_clock_are_saved() {
     assert_eq!(remote.host_start_ns, 777);
     assert_eq!(remote.clock_offset_ns, Some(-1_500));
     assert_eq!(remote.clock_rtt_ns, Some(2_000));
+}
+
+#[test]
+fn anchors_are_logged_once_a_second() {
+    let tmp = temp_dir();
+    let out = tmp.path().join("timing");
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), config(out.clone(), &[])).unwrap();
+    thread::sleep(Duration::from_millis(3200));
+    rec.stop().unwrap();
+    let m = SessionManifest::read(&out).unwrap();
+    assert!((3..=4).contains(&m.timing.len()), "{:?}", m.timing);
+    for w in m.timing.windows(2) {
+        assert!(
+            w[1].frame > w[0].frame && w[1].host_ns > w[0].host_ns,
+            "{w:?}"
+        );
+        let rate = (w[1].frame - w[0].frame) as f64 / ((w[1].host_ns - w[0].host_ns) as f64 / 1e9);
+        assert!((40_000.0..56_000.0).contains(&rate), "{rate}");
+    }
+}
+
+#[test]
+fn clock_samples_are_logged_when_the_estimate_changes() {
+    use recorder::manifest::RemoteInfo;
+    let tmp = temp_dir();
+    let out = tmp.path().join("clock");
+    let cfg = RecordConfig {
+        remote: Some(RemoteInfo {
+            room_id: "r".into(),
+            participant_id: 1,
+            host_start_ns: 1,
+            clock_offset_ns: None,
+            clock_rtt_ns: None,
+            clock_log: Vec::new(),
+        }),
+        ..config(out.clone(), &[])
+    };
+    let rec = Recorder::start(Box::new(SyntheticSource::new(1)), cfg).unwrap();
+    rec.set_remote_clock(5_000, 900);
+    rec.set_remote_clock(5_000, 900);
+    rec.set_remote_clock(6_000, 800);
+    thread::sleep(Duration::from_millis(200));
+    rec.stop().unwrap();
+    let log = SessionManifest::read(&out)
+        .unwrap()
+        .remote
+        .unwrap()
+        .clock_log;
+    assert_eq!(
+        log.iter()
+            .map(|s| (s.offset_ns, s.rtt_ns))
+            .collect::<Vec<_>>(),
+        vec![(5_000, 900), (6_000, 800)]
+    );
+    assert!(log[0].at_ns > 0 && log[1].at_ns >= log[0].at_ns);
 }

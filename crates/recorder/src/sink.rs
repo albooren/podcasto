@@ -8,9 +8,13 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use serde::{Deserialize, Serialize};
 
 use crate::clock;
+use crate::manifest::TimingAnchor;
+use crate::tracks::SAMPLE_RATE;
 
 /// Room for gap events between two writer passes; a full queue merges into the pending gap.
 const GAP_QUEUE: usize = 64;
+/// Room for timing anchors between two writer passes (one a second); extras are skipped.
+const ANCHOR_QUEUE: usize = 16;
 
 /// Frames lost to a full ring buffer, positioned on the session timeline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,12 +88,15 @@ pub struct CaptureSink {
     timeline: u64,
     stats: Arc<SinkStats>,
     started: bool,
+    anchors: Producer<TimingAnchor>,
+    next_anchor: u64,
 }
 
-/// Writer-side halves: interleaved samples and the gaps between them.
+/// Writer-side halves: interleaved samples, the gaps between them and timing anchors.
 pub struct CaptureReceiver {
     pub samples: Consumer<f32>,
     pub gaps: Consumer<Gap>,
+    pub anchors: Consumer<TimingAnchor>,
 }
 
 impl CaptureSink {
@@ -116,7 +123,23 @@ impl CaptureSink {
     }
 
     /// Pushes as many whole frames as fit; the rest are counted and logged as a gap.
+    /// The callback-entry time stands in for the capture time.
     pub fn push_interleaved(&mut self, data: &[f32]) {
+        self.push_interleaved_with(data, clock::now_ns);
+    }
+
+    /// As [`Self::push_interleaved`]; `capture_ns` gives the first frame's capture time
+    /// on `clock::now_ns`, and is called only when an anchor is due (about once a second).
+    pub fn push_interleaved_with(&mut self, data: &[f32], capture_ns: impl FnOnce() -> u64) {
+        if self.timeline >= self.next_anchor && data.len() >= self.channels {
+            let anchor = TimingAnchor {
+                frame: self.timeline,
+                host_ns: capture_ns(),
+            };
+            let _ = self.anchors.push(anchor);
+            self.next_anchor =
+                (self.timeline / u64::from(SAMPLE_RATE) + 1) * u64::from(SAMPLE_RATE);
+        }
         if !self.started {
             self.started = true;
             self.stats
@@ -177,6 +200,7 @@ pub fn capture_channel(
     let channels = channels.max(1);
     let (producer, samples) = RingBuffer::new(channels * capacity_frames.max(1));
     let (gap_producer, gaps) = RingBuffer::new(GAP_QUEUE);
+    let (anchor_producer, anchors) = RingBuffer::new(ANCHOR_QUEUE);
     let stats = Arc::new(SinkStats {
         peaks: (0..channels).map(|_| AtomicU32::new(0)).collect(),
         ..SinkStats::default()
@@ -189,8 +213,18 @@ pub fn capture_channel(
         timeline: 0,
         stats: Arc::clone(&stats),
         started: false,
+        anchors: anchor_producer,
+        next_anchor: 0,
     };
-    (sink, CaptureReceiver { samples, gaps }, stats)
+    (
+        sink,
+        CaptureReceiver {
+            samples,
+            gaps,
+            anchors,
+        },
+        stats,
+    )
 }
 
 #[cfg(test)]
