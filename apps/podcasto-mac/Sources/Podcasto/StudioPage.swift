@@ -394,7 +394,7 @@ private struct SummaryCard: View {
             Text("Süre \(formatElapsed(frames: summary.framesWritten)) · \(model.markers.count) işaret · kayıp örnek \(summary.droppedFrames)")
                 .foregroundStyle(Theme.muted)
             if let reason = summary.stopReason {
-                Text("Neden: \(reason)").foregroundStyle(failed ? Theme.warn : Theme.muted)
+                Text("Neden: \(MacState.explain(reason))").foregroundStyle(failed ? Theme.warn : Theme.muted)
             }
             if let manifestError = summary.manifestError {
                 Text("session.json yazılamadı: \(manifestError). Ses dosyaları tam.").foregroundStyle(Theme.warn)

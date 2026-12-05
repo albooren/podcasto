@@ -18,7 +18,7 @@ struct HealthPanel: View {
             row("Boşluk", s.map { "\($0.gaps)" } ?? "—", level: (s?.gaps ?? 0) > 0 ? .warn : .ok)
             row("Aygıt kesintisi", s.map { "\($0.xruns)" } ?? "—", level: (s?.xruns ?? 0) > 0 ? .warn : .ok)
             if let failure = s?.failure {
-                Label(failure, systemImage: "exclamationmark.octagon.fill")
+                Label(MacState.explain(failure), systemImage: "exclamationmark.octagon.fill")
                     .foregroundStyle(Theme.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }
