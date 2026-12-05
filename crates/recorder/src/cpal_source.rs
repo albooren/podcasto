@@ -1,0 +1,254 @@
+//! Live capture from a CoreAudio input device through cpal.
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{BufferSize, Device, ErrorKind, Stream, StreamConfig};
+
+use crate::RecorderError;
+use crate::sink::CaptureSink;
+use crate::source::AudioSource;
+use crate::tracks::SAMPLE_RATE;
+
+/// Rates reported by `devices`; the session always records at 48 kHz.
+const REPORTED_RATES: [u32; 6] = [16_000, 24_000, 44_100, 48_000, 88_200, 96_000];
+
+/// A supported input configuration: (channels, min rate, max rate).
+type RateRange = (u16, u32, u32);
+
+/// An input device as shown by `podcasto devices`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputDeviceInfo {
+    pub name: String,
+    pub is_default: bool,
+    pub max_channels: u16,
+    pub sample_rates: Vec<u32>,
+}
+
+/// Common rates that fall inside at least one supported range, ascending.
+pub fn common_rates(ranges: &[RateRange]) -> Vec<u32> {
+    REPORTED_RATES
+        .iter()
+        .copied()
+        .filter(|&r| ranges.iter().any(|&(_, lo, hi)| (lo..=hi).contains(&r)))
+        .collect()
+}
+
+/// Highest channel count available at `rate`, or a readable error naming what is supported.
+pub fn check_rate_supported(
+    name: &str,
+    ranges: &[RateRange],
+    rate: u32,
+) -> Result<u16, RecorderError> {
+    ranges
+        .iter()
+        .filter(|&&(_, lo, hi)| (lo..=hi).contains(&rate))
+        .map(|&(channels, _, _)| channels)
+        .max()
+        .ok_or_else(|| RecorderError::UnsupportedRate {
+            device: name.to_string(),
+            rate,
+            supported: common_rates(ranges)
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        })
+}
+
+/// Whether a stream error ends the recording. Glitches and scheduling refusals do not.
+pub fn is_fatal(kind: ErrorKind) -> bool {
+    !matches!(
+        kind,
+        ErrorKind::Xrun | ErrorKind::RealtimeDenied | ErrorKind::DeviceChanged
+    )
+}
+
+/// Exact name first, then case-insensitive exact, then case-insensitive substring.
+pub fn match_device(names: &[&str], query: &str) -> Option<usize> {
+    let lower = query.to_lowercase();
+    names
+        .iter()
+        .position(|n| *n == query)
+        .or_else(|| names.iter().position(|n| n.to_lowercase() == lower))
+        .or_else(|| names.iter().position(|n| n.to_lowercase().contains(&lower)))
+}
+
+fn audio_err(e: impl std::fmt::Display) -> RecorderError {
+    RecorderError::Audio(e.to_string())
+}
+
+fn device_name(device: &Device) -> Result<String, RecorderError> {
+    Ok(device.description().map_err(audio_err)?.name().to_string())
+}
+
+fn input_ranges(device: &Device) -> Result<Vec<RateRange>, RecorderError> {
+    Ok(device
+        .supported_input_configs()
+        .map_err(audio_err)?
+        .map(|c| (c.channels(), c.min_sample_rate(), c.max_sample_rate()))
+        .collect())
+}
+
+/// Every input device on the default host, with what it supports.
+pub fn list_input_devices() -> Result<Vec<InputDeviceInfo>, RecorderError> {
+    let host = cpal::default_host();
+    let default_name = host
+        .default_input_device()
+        .and_then(|d| device_name(&d).ok());
+    let mut out = Vec::new();
+    for device in host.input_devices().map_err(audio_err)? {
+        let name = device_name(&device)?;
+        let ranges = input_ranges(&device)?;
+        out.push(InputDeviceInfo {
+            is_default: default_name.as_deref() == Some(name.as_str()),
+            max_channels: ranges.iter().map(|r| r.0).max().unwrap_or(0),
+            sample_rates: common_rates(&ranges),
+            name,
+        });
+    }
+    Ok(out)
+}
+
+/// A CoreAudio input device opened at 48 kHz with all of its channels.
+pub struct CpalSource {
+    device: Device,
+    name: String,
+    channels: u16,
+    stream: Option<Stream>,
+}
+
+impl CpalSource {
+    /// Opens the named device (`None` = system default) and checks it can record at 48 kHz.
+    pub fn open(query: Option<&str>) -> Result<CpalSource, RecorderError> {
+        let host = cpal::default_host();
+        let device = match query {
+            None => host
+                .default_input_device()
+                .ok_or(RecorderError::NoDefaultDevice)?,
+            Some(query) => {
+                let devices: Vec<Device> = host.input_devices().map_err(audio_err)?.collect();
+                let names = devices
+                    .iter()
+                    .map(device_name)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+                let index =
+                    match_device(&refs, query).ok_or_else(|| RecorderError::DeviceNotFound {
+                        query: query.to_string(),
+                        available: names.clone(),
+                    })?;
+                devices
+                    .into_iter()
+                    .nth(index)
+                    .ok_or_else(|| audio_err("device list changed while opening"))?
+            }
+        };
+        let name = device_name(&device)?;
+        let channels = check_rate_supported(&name, &input_ranges(&device)?, SAMPLE_RATE)?;
+        Ok(CpalSource {
+            device,
+            name,
+            channels,
+            stream: None,
+        })
+    }
+}
+
+impl AudioSource for CpalSource {
+    fn device_name(&self) -> String {
+        self.name.clone()
+    }
+
+    fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    fn start(&mut self, mut sink: CaptureSink) -> Result<(), RecorderError> {
+        let stats = sink.stats();
+        let config = StreamConfig {
+            channels: self.channels,
+            sample_rate: SAMPLE_RATE,
+            buffer_size: BufferSize::Default,
+        };
+        let stream = self
+            .device
+            .build_input_stream::<f32, _, _>(
+                config,
+                move |data: &[f32], _: &cpal::InputCallbackInfo| sink.push_interleaved(data),
+                move |err: cpal::Error| {
+                    if is_fatal(err.kind()) {
+                        stats.fail(err.to_string());
+                    }
+                },
+                None,
+            )
+            .map_err(audio_err)?;
+        stream.play().map_err(audio_err)?;
+        self.stream = Some(stream);
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        if let Some(stream) = self.stream.take() {
+            let _ = stream.pause();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supports_48k_in_range() {
+        assert_eq!(
+            check_rate_supported("X", &[(2, 44_100, 96_000)], 48_000).unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn picks_max_channels_at_rate() {
+        let ranges = [
+            (1, 48_000, 48_000),
+            (8, 48_000, 48_000),
+            (16, 96_000, 96_000),
+        ];
+        assert_eq!(check_rate_supported("X", &ranges, 48_000).unwrap(), 8);
+    }
+
+    #[test]
+    fn rejects_16k_only_device() {
+        let err = check_rate_supported("AirPods", &[(1, 16_000, 16_000)], 48_000).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            r#"device "AirPods" does not support 48000 Hz input (supported: 16000)"#
+        );
+    }
+
+    #[test]
+    fn lists_common_rates_inside_ranges() {
+        assert_eq!(
+            common_rates(&[(1, 44_100, 48_000), (2, 96_000, 96_000)]),
+            vec![44_100, 48_000, 96_000]
+        );
+        assert_eq!(common_rates(&[(1, 16_000, 24_000)]), vec![16_000, 24_000]);
+    }
+
+    #[test]
+    fn device_loss_is_fatal_glitches_are_not() {
+        assert!(is_fatal(cpal::ErrorKind::DeviceNotAvailable));
+        assert!(is_fatal(cpal::ErrorKind::StreamInvalidated));
+        assert!(is_fatal(cpal::ErrorKind::PermissionDenied));
+        assert!(!is_fatal(cpal::ErrorKind::Xrun));
+        assert!(!is_fatal(cpal::ErrorKind::RealtimeDenied));
+        assert!(!is_fatal(cpal::ErrorKind::DeviceChanged));
+    }
+
+    #[test]
+    fn finds_device_by_exact_then_substring() {
+        let names = ["MacBook Pro Mikrofonu", "Scarlett 8i6 USB", "scarlett"];
+        assert_eq!(match_device(&names, "scarlett"), Some(2));
+        assert_eq!(match_device(&names, "SCARLETT 8i6"), Some(1));
+        assert_eq!(match_device(&names, "zoom"), None);
+    }
+}

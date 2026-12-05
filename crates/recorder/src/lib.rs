@@ -3,6 +3,7 @@
 
 pub mod clock;
 pub mod convert;
+pub mod cpal_source;
 pub mod engine;
 pub mod error;
 pub mod manifest;

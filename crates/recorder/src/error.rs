@@ -13,6 +13,21 @@ pub enum RecorderError {
     OutputDirNotEmpty(PathBuf),
     #[error("{labels} labels given for {channels} channels")]
     LabelCount { labels: usize, channels: usize },
+    #[error("no input device matches \"{query}\" (available: {})", available.join(", "))]
+    DeviceNotFound {
+        query: String,
+        available: Vec<String>,
+    },
+    #[error("no default input device")]
+    NoDefaultDevice,
+    #[error("device \"{device}\" does not support {rate} Hz input (supported: {supported})")]
+    UnsupportedRate {
+        device: String,
+        rate: u32,
+        supported: String,
+    },
+    #[error("audio device error: {0}")]
+    Audio(String),
     #[error("session manifest error: {0}")]
     Manifest(#[from] serde_json::Error),
     #[error("{path} is not a repairable WAV file: {reason}")]
