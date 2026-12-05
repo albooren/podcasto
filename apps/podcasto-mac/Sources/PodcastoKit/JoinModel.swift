@@ -36,6 +36,11 @@ public final class JoinModel: ObservableObject {
     @Published public private(set) var recordingDir: URL?
     @Published public private(set) var recordingProblem: String?
     @Published public private(set) var inputLevel: Float = 0
+    /// The others in the call: the host first, then the other guests.
+    @Published public private(set) var peers: [Peer] = []
+    private var roster: [ParticipantInfo] = []
+    private var ownId: UInt32?
+    private var peerLevels = PeerLevels()
     @Published public private(set) var transfer: TransferProgress?
     @Published public private(set) var hasPendingTransfer = false
     /// Set when leaving was asked while a transfer is pending; the view confirms.
@@ -191,8 +196,16 @@ public final class JoinModel: ObservableObject {
         }
     }
 
+    /// This Mac is recording a host take: joining as a guest would hide its stop control.
+    @Published public var hostTakeActive = false
+
+    /// Why "Katıl" is off for a reason other than the form.
+    public var joinBlockedReason: String? {
+        hostTakeActive ? "Bu Mac'te kayıt sürüyor. Konuk olarak katılmak için önce kaydı durdur." : nil
+    }
+
     public var canJoin: Bool {
-        phase == .greenRoom && invite != nil && consent
+        phase == .greenRoom && invite != nil && consent && !hostTakeActive
             && !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -306,6 +319,9 @@ public final class JoinModel: ObservableObject {
     public func reset() {
         guard case .ended = phase else { return }
         phase = .greenRoom
+        roster = []
+        ownId = nil
+        peerLevels = PeerLevels()
         recordingElapsed = nil
         recordingProblem = nil
         recordingDir = nil
@@ -359,6 +375,16 @@ public final class JoinModel: ObservableObject {
     }
 
     /// Polls the room (~20 times a second).
+    private func makePeers() -> [Peer] {
+        let host = Peer(id: Peer.hostId, name: "Stüdyo (host)", muted: false, connected: !reconnecting,
+                        level: peerLevels.values[Peer.hostId] ?? 0)
+        let others = roster
+            .filter { $0.participantId != ownId && $0.participantId != Peer.hostId && $0.state != "waiting" }
+            .map { Peer(id: $0.participantId, name: $0.name, muted: $0.muted, connected: $0.state == "admitted",
+                        level: peerLevels.values[$0.participantId] ?? 0) }
+        return [host] + others
+    }
+
     public func tick() {
         if let preview { inputLevel = preview.takeInputPeak() }
         guard let room else { return }
@@ -374,7 +400,11 @@ public final class JoinModel: ObservableObject {
             case .waiting:
                 if phase == .connecting { phase = .waiting }
                 reconnecting = false
-            case .connected, .participants:
+            case .connected(let id):
+                ownId = id
+                reconnecting = false
+            case .participants(let list):
+                roster = list
                 reconnecting = false
             case .admitted:
                 reconnecting = false
@@ -410,7 +440,12 @@ public final class JoinModel: ObservableObject {
         audio?.muted = poll.muted
         transfer = poll.transfer
         hasPendingTransfer = poll.pending
-        if phase == .inCall, let audio { inputLevel = audio.takeInputPeak() }
+        if let id = poll.participantId { ownId = id }
+        if phase == .inCall, let audio {
+            inputLevel = audio.takeInputPeak()
+            peerLevels.update(audio.takePeerPeaks())
+        }
+        peers = phase == .inCall ? makePeers() : []
         if let recording = poll.recording {
             recordingElapsed = formatElapsed(frames: recording.status.timelineFrames)
             takeFrames = recording.status.timelineFrames

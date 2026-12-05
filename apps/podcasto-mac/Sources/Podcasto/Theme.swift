@@ -53,7 +53,7 @@ struct SectionTitle: View {
 /// one is swapped for another (record ↔ hold to stop).
 enum ControlSize {
     /// Buttons in the header bar.
-    static let header: CGFloat = 30
+    static let header: CGFloat = 40
     /// Buttons inside panels and list rows.
     static let panel: CGFloat = 24
 }
@@ -64,8 +64,8 @@ struct RecordButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .bold))
-            .padding(.horizontal, 14)
+            .font(.system(size: 15, weight: .bold))
+            .padding(.horizontal, 16)
             .frame(height: ControlSize.header)
             .background(Theme.record.opacity(configuration.isPressed ? 0.8 : 1), in: RoundedRectangle(cornerRadius: 8))
             .foregroundStyle(.white)
@@ -80,9 +80,9 @@ struct SecondaryButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: height >= ControlSize.header ? 13 : 12, weight: .semibold))
+            .font(.system(size: height >= ControlSize.header ? 15 : 12, weight: height >= ControlSize.header ? .bold : .semibold))
             .lineLimit(1)
-            .padding(.horizontal, height >= ControlSize.header ? 12 : 9)
+            .padding(.horizontal, height >= ControlSize.header ? 16 : 9)
             .frame(height: height)
             .background(configuration.isPressed ? Theme.track : Theme.control,
                         in: RoundedRectangle(cornerRadius: height >= ControlSize.header ? 8 : 6))

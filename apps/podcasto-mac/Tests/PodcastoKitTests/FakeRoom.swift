@@ -14,6 +14,8 @@ final class FakeLiveAudio: LiveAudioAPI, @unchecked Sendable {
     }
     func stop() { stopped = true }
     func takeInputPeak() -> Float { peak }
+    var peerPeaks: [UInt32: Float] = [:]
+    func takePeerPeaks() -> [UInt32: Float] { peerPeaks }
 }
 
 final class FakeHostRoom: HostRoomAPI, @unchecked Sendable {

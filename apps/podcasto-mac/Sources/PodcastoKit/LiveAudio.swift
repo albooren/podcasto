@@ -38,6 +38,7 @@ public final class LiveAudio: @unchecked Sendable {
     private let ring = SampleRing(capacity: 48_000, maxBacklog: 9_600)
     private let peakLock = OSAllocatedUnfairLock(initialState: Float(0))
     private let mutedLock = OSAllocatedUnfairLock(initialState: false)
+    private let peerPeakLock = OSAllocatedUnfairLock(initialState: [UInt32: Float]())
     private let monoFormat = AVAudioFormat(
         commonFormat: .pcmFormatFloat32, sampleRate: OpusFrame.sampleRate, channels: 1, interleaved: false)!
 
@@ -66,6 +67,14 @@ public final class LiveAudio: @unchecked Sendable {
     public func takeInputPeak() -> Float {
         peakLock.withLock { p in
             defer { p = 0 }
+            return p
+        }
+    }
+
+    /// Each other person's loudest sample (0…1) since the last call, by participant id.
+    public func takePeerPeaks() -> [UInt32: Float] {
+        peerPeakLock.withLock { p in
+            defer { p = [:] }
             return p
         }
     }
@@ -170,5 +179,9 @@ public final class LiveAudio: @unchecked Sendable {
             playout.receive(sender: packet.sender, seq: packet.seq, data: packet.data)
         }
         ring.write(playout.nextFrame())
+        let peaks = playout.takePeaks()
+        if !peaks.isEmpty {
+            peerPeakLock.withLock { p in p.merge(peaks, uniquingKeysWith: max) }
+        }
     }
 }

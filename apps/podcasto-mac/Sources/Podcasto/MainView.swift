@@ -17,7 +17,7 @@ struct MainView: View {
         HStack(spacing: 0) {
             Sidebar(nav: nav, room: room, join: join, recordings: recordings)
             VStack(spacing: 0) {
-                HeaderBar(model: model)
+                HeaderBar(model: model, room: room, join: join)
                 Divider().overlay(.black)
                 page.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             }
@@ -49,7 +49,13 @@ struct MainView: View {
         .onDisappear { model.setPreviewShown(false) }
         .onChange(of: nav.page) { _, _ in updatePreview() }
         .onChange(of: join.holdsCamera) { _, _ in updatePreview() }
-        .onChange(of: model.isRecording) { _, _ in refreshRecordings() }
+        .onChange(of: UpdatePolicy.isGuestSession(join.phase), initial: true) { _, guest in
+            model.guestSessionActive = guest
+        }
+        .onChange(of: model.isRecording, initial: true) { _, recording in
+            join.hostTakeActive = recording
+            refreshRecordings()
+        }
         .onChange(of: model.interrupted) { _, _ in refreshRecordings() }
         .onChange(of: model.sessionsRoot) { _, _ in refreshRecordings() }
         .onChange(of: join.recordingElapsed == nil) { _, _ in refreshRecordings() }

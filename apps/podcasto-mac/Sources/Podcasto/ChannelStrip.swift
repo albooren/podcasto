@@ -49,7 +49,7 @@ struct ChannelsPanel: View {
     }
 }
 
-private struct DevicePicker: View {
+struct DevicePicker: View {
     @ObservedObject var model: StudioModel
 
     var body: some View {

@@ -109,20 +109,25 @@ Bunun yerine `cargo install --path apps/podcasto-cli` ile `podcasto` komutunu `P
 ## Stüdyo uygulaması
 
 ```
-┌────────────────┬ Bölüm 42: Konuk ──── 00:42:17  ● Kayıtta · 2 kanal  [İşaret] [■ Basılı tut] ┐
-│ ● Stüdyo       │ GİRİŞ                MOTIV Mix · 2 kanal  │  KAYIT SAĞLIĞI                │
-│   Konuk davet │ ☑ Kanal 1  [Sen  ]  ████████████▌  −12 dB │  ● Disk   3 sa 10 dk yer var  │
-│   Davete katıl │ ☑ Kanal 2  [Çağrı]  █████████▌     −20 dB │  ● Kayıp örnek 0              │
-│   Kayıtlar   1 │                                           │  İŞARETLER 00:12:04 Güzel an  │
-│ Ayarlar        │                                           │                               │
+┌────────────────┬ ● Kayıtta · 2 kanal · 1 konuk                       00:42:17  [İşaret] [■ Basılı tut] ┐
+│ ● Stüdyo       │ BU MAC                    MOTIV Mix ↻ │  Davet  podcasto://join?…  [Kopyala]   │
+│   Konuk davet │ (S) Sen     Kayıtta  ████████▌  −12 dB │  ┌ kamera ───────────────────────┐   │
+│   Davete katıl │ (Ç) Çağrı   Kayıtta  ██████▌    −20 dB │  └───────────────────────────────┘   │
+│   Kayıtlar   1 │ KONUKLAR                               │  İŞARETLER 00:12:04 Güzel an         │
+│                │ (D) Deniz   3,1 GB geldi ███▌  [Sustur] [Çıkar] │  KAYIT SAĞLIĞI                │
+│ Ayarlar        │ SON 5 DAKİKA  ▁▃▅▇▅▃▁ ▲ işaret       │  ● Disk 3 sa 10 dk yer var           │
 └────────────────┴──────────────────────────────────────────────────────────────────────────┘
 ```
 
-Soldaki kenar çubuğunda dört sayfa var; üstteki kayıt başlığı ve düğmeleri her sayfada görünür:
-- **Stüdyo:** girişler, kameralar, kayıt sağlığı, işaretler; kayıt bitince özet ve birleştirme. Oda açıksa konukların kısa özeti de burada görünür.
-  - **Kamera önizlemesi:** Görüntü kaydı kapalıyken kameranın yerinde "Görüntü kaydı kapalı" yazar; **Görüntüyü aç** 1080p'yi açar ve macOS ilk seferde kamera izni ister. İzin reddedilmişse **Kamera iznini aç** Sistem Ayarları'nın kamera bölümünü açar. Görüntü kaydı açıksa kameralar kayıttan önce de görünür. Kadraj ve ışık kayıttan önce kontrol edilebilir. Stüdyo düzeninde birden çok kamera varsa her biri adıyla görünür ("Deniz · Kamera B"); bağlı olmayan kamera "Kamera bulunamadı" der. Kamera yalnızca Stüdyo sayfası açıkken ve uygulama öndeyken açıktır. Kayıt başlayınca aynı kamera kesintisiz kayda geçer. Her karenin altındaki **Kayda dahil** anahtarı o kameranın kayda girip girmeyeceğini belirler; kapalıysa kamera yalnızca önizlenir ve karede "Kayda girmeyecek" yazar. Hiçbir kamera dahil değilse kayıt yalnızca ses alır. Seçim her kamera için hatırlanır. Köşedeki göz düğmesi kamerayı kapatır; kare yerinde "Kamera kapalı" olarak kalır ve aynı düğmeyle yeniden açılır. Seçim hatırlanır; kayıt sırasında yalnızca önizleme kapanır, görüntü kaydı sürer. Bu Mac'ten konuk olarak bir oturuma katılırken ve görüntü kutusu işaretliyken stüdyo önizlemesi açılmaz; kamerayı o sırada konuk oturumu kullanır.
-- **Konuk davet et:** oda, davet bağlantısı ve konuk kontrolleri.
-- **Davete katıl:** başka bir host'un oturumuna konuk olarak katılma. Oturum sürerken başka sayfaya geçmek görüşmeyi ve kaydı etkilemez.
+Soldaki kenar çubuğunda dört sayfa var; üstteki başlık her sayfada görünür. Başlıkta durum satırı, bölüm adı, süre ve o an yapılabilenler vardır: host için **Stüdyo düzeni**, **İşaret**, **Kaydı başlat** / basılı tutarak durdur; konuk olarak bir oturumdayken **Sustur** ve **Ayrıl** (kaydı host başlatır, bu Mac'ten host kaydı başlatılamaz).
+- **Stüdyo:** her kanal ve her konuk adı, seviye göstergesi ve dB değeriyle geniş bir şerittir; konuşan kişinin şeridi yeşil çerçevelenir. Kanal şeridinde **Kayda dahil** kutusu ve ad alanı, giriş seçici "Bu Mac" başlığındadır. 4'ten fazla kanalda şeritler küçülür, sayfa kayar.
+  - **Konuklar:** Oda açıksa her konuk bir şerittir. Bekleyen konukta **Kabul et** / **Reddet**, odadakinde **Sustur** / **Çıkar**, kayıt sırasında durum ve host'a gelen veri miktarı ("1,2 GB geldi") görünür.
+  - **Kayda hazır mı?** Kayıttan önce giriş, konuklar, kameralar ve disk için ne hazır, ne eksik gösterilir. Kayıt sırasında yerini **Son 5 dakika** alır: herkesin seviyesi saniye saniye çizilir, işaretler turuncu bayrakla görünür.
+  - **Davet kartı:** Oda kapalıyken **Odayı aç**; açıkken bağlantı, **Bağlantıyı kopyala**, **Adres…** (Konuk davet et sayfası) ve **Odayı kapat**; kayıt sırasında tek satır.
+  - Kayıt bitince özet ve birleştirme aynı sayfada çıkar.
+  - **Kamera önizlemesi:** Görüntü kaydı kapalıyken kameranın yerinde "Görüntü kaydı kapalı" yazar; **Görüntüyü aç** 1080p'yi açar ve macOS ilk seferde kamera izni ister. İzin reddedilmişse **Kamera iznini aç** Sistem Ayarları'nın kamera bölümünü açar. Görüntü kaydı açıksa kameralar kayıttan önce de görünür. Kadraj ve ışık kayıttan önce kontrol edilebilir. Stüdyo düzeninde birden çok kamera varsa her biri adıyla görünür ("Deniz · Kamera B"); bağlı olmayan kamera "Kamera bulunamadı" der. Kamera yalnızca Stüdyo sayfası açıkken ve uygulama öndeyken açıktır; uygulama arkadayken karede "Önizleme kapalı" yazar. Kayıt başlayınca aynı kamera kesintisiz kayda geçer. Her karenin altındaki **Kayda dahil** anahtarı o kameranın kayda girip girmeyeceğini belirler; kapalıysa kamera yalnızca önizlenir ve karede "Kayda girmeyecek" yazar. Hiçbir kamera dahil değilse kayıt yalnızca ses alır. Seçim her kamera için hatırlanır. Köşedeki göz düğmesi kamerayı kapatır; kare yerinde "Kamera kapalı" olarak kalır ve aynı düğmeyle yeniden açılır. Seçim hatırlanır; kayıt sırasında yalnızca önizleme kapanır, görüntü kaydı sürer. Bu Mac'ten konuk olarak bir oturuma katılırken ve görüntü kutusu işaretliyken stüdyo önizlemesi açılmaz; kamerayı o sırada konuk oturumu kullanır.
+- **Konuk davet et:** oda, davet bağlantısı, bağlantıdaki adres (**Uygula**) ve konuk kontrolleri.
+- **Davete katıl:** başka bir host'un oturumuna konuk olarak katılma. Katılmadan önce bağlantı, ad, kendi şeridin (mikrofon seçici ve seviye), onaylar ve kamera önizlemesi; görüşmede kendi şeridin, **Odadakiler** (önce "Stüdyo (host)", sonra diğer konuklar, canlı seviyeleriyle), **Host'a gönderim** (ses ve görüntü ayrı çubuk) ve kendi kameran. Oturum sürerken başka sayfaya geçmek görüşmeyi ve kaydı etkilemez.
 - **Kayıtlar:** kayıt klasöründeki bütün kayıtlar, en yenisi üstte, durumlarıyla: *Yarım kaldı* (**Onar**), *Kayıt tamam* (**Birleştir**), *Birleştirildi*, *Kayıt başarısız*. Kenar çubuğundaki sayı yarım kalan kayıtları gösterir.
 
 1. Bölüm adını yazın, giriş aygıtını seçin, kanallara ad verin (ör. "Sen", "Çağrı"). Kaydetmek istemediğiniz kanalların kutusunu kaldırın; örneğin Scarlett 2i2 4th Gen 4 kanal gösterir, ikisi bilgisayar sesinin geri döngüsüdür (loopback). Seçim her aygıt için hatırlanır; kaydedilen dosyalar kanal numarasını korur (`track-01-…`, `track-03-…`).

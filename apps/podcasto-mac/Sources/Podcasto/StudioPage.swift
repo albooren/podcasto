@@ -29,27 +29,38 @@ struct StudioPage: View {
                     MergePanel(merge: merge, dir: URL(fileURLWithPath: summary.dir, isDirectory: true),
                                pendingNames: room.pendingTransferNames)
                 }
-                HStack(alignment: .top, spacing: 14) {
-                    ChannelsPanel(model: model)
-                        .frame(maxWidth: .infinity)
+                HStack(alignment: .top, spacing: 20) {
+                    VStack(alignment: .leading, spacing: 18) {
+                        LocalChannels(model: model)
+                        if room.isOpen {
+                            GuestStrips(room: room, compact: model.labels.count + room.guests.count > 5)
+                        }
+                        if model.isRecording {
+                            HistoryCard(model: model)
+                        } else if case .finished = model.phase {
+                            EmptyView()
+                        } else {
+                            ReadyChecklist(model: model, room: room)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
                     VStack(spacing: 14) {
+                        InviteCard(room: room, studio: model, nav: nav)
                         if model.videoPreset != .off || model.isRecording {
                             CameraTiles(model: model)
                         } else {
                             VideoOffPanel(model: model)
                         }
-                        if room.isOpen {
-                            GuestSummary(room: room) { nav.page = .invite }
-                        }
-                        HealthPanel(model: model)
                         if model.isRecording || !model.markers.isEmpty {
                             MarkersPanel(model: model)
                         }
+                        HealthPanel(model: model)
                     }
-                    .frame(width: 280)
+                    .frame(width: 340)
                 }
             }
-            .padding(16)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
         }
     }
 }
@@ -91,7 +102,7 @@ private struct CameraTiles: View {
         } else if model.cameraTiles.isEmpty {
             // The camera is opening (or no camera records this take): keep the place.
             if !model.isRecording {
-                placeholder(systemImage: "video", text: "Kamera açılıyor…")
+                placeholder(systemImage: "video", text: model.previewShown ? "Kamera açılıyor…" : "Önizleme kapalı; Podcasto öne gelince açılır")
             }
         } else {
             VStack(spacing: 8) {
@@ -203,105 +214,6 @@ private struct CameraTiles: View {
     }
 }
 
-/// The open room in one line on the studio page; the controls are on the guests page.
-private struct GuestSummary: View {
-    @ObservedObject var room: RoomModel
-    let open: () -> Void
-
-    var body: some View {
-        let waiting = room.guests.filter { $0.badge == .waiting }.count
-        let inRoom = room.guests.count - waiting
-        VStack(alignment: .leading, spacing: 8) {
-            SectionTitle(text: "Konuklar")
-            Text(waiting > 0 ? "\(inRoom) konuk odada · \(waiting) bekliyor" : "\(inRoom) konuk odada")
-                .foregroundStyle(waiting > 0 ? Theme.warn : Theme.text)
-            Button("Konukları yönet", action: open).buttonStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .panel()
-    }
-}
-
-struct HeaderBar: View {
-    @ObservedObject var model: StudioModel
-    @State private var showLayout = false
-
-    var body: some View {
-        HStack(spacing: 14) {
-            TextField("Bölüm adı", text: $model.title)
-                .textFieldStyle(.plain)
-                .font(.system(size: 17, weight: .semibold))
-                .disabled(model.isRecording)
-                .frame(minWidth: 160)
-            Spacer()
-            Text(model.elapsed)
-                .font(.system(size: 22, weight: .medium, design: .monospaced))
-                .foregroundStyle(model.isRecording ? Theme.text : Theme.muted)
-                .accessibilityLabel("Geçen süre \(model.elapsed)")
-            Tally(model: model)
-            if !model.isRecording {
-                Button {
-                    showLayout = true
-                } label: {
-                    Label("Stüdyo düzeni", systemImage: "rectangle.3.group")
-                }
-                .buttonStyle(.header)
-                .help("Kişiler, kameralar ve genel plan")
-                .sheet(isPresented: $showLayout) {
-                    StudioLayoutView(model: model) { showLayout = false }
-                }
-            }
-            if model.isRecording {
-                Button {
-                    model.addMarker()
-                } label: {
-                    Label("İşaret", systemImage: "bookmark.fill")
-                }
-                .buttonStyle(.header)
-                .help("İşaret ekle (⌘M)")
-                HoldToStopButton { model.stop() }
-            } else if case .finished = model.phase {
-                Button("Yeni kayıt") { model.newRecording() }
-                    .buttonStyle(.header)
-            } else {
-                Button {
-                    model.start(now: Date())
-                } label: {
-                    Label("Kaydı başlat", systemImage: "record.circle")
-                }
-                .buttonStyle(RecordButtonStyle())
-                .disabled(model.channelCount == 0)
-                .keyboardShortcut("r", modifiers: .command)
-            }
-        }
-        .frame(height: ControlSize.header)
-        .padding(.horizontal, 16)
-        .padding(.top, 30)
-        .padding(.bottom, 12)
-        .background(Theme.panel)
-    }
-}
-
-/// The broadcast tally light: red only while recording.
-private struct Tally: View {
-    @ObservedObject var model: StudioModel
-
-    var body: some View {
-        let channels = model.meters.count
-        HStack(spacing: 6) {
-            Circle()
-                .fill(model.isRecording ? Theme.record : Theme.track)
-                .frame(width: 10, height: 10)
-            Text(model.isRecording ? "Kayıtta · \(channels) kanal" : "Kayıtta değil")
-                .font(.system(size: 12, weight: .semibold))
-        }
-        .padding(.horizontal, 10)
-        .frame(height: 24)
-        .background(model.isRecording ? Theme.record.opacity(0.18) : Theme.control, in: Capsule())
-        .foregroundStyle(model.isRecording ? Color(hex: 0xFF7275) : Theme.muted)
-    }
-}
-
 /// Stops only after being held for a full second; shows the progress while held.
 struct HoldToStopButton: View {
     let onStop: () -> Void
@@ -318,9 +230,9 @@ struct HoldToStopButton: View {
                 Circle().trim(from: 0, to: progress).stroke(.white, lineWidth: 2).rotationEffect(.degrees(-90))
                 RoundedRectangle(cornerRadius: 2).fill(.white).frame(width: 7, height: 7)
             }
-            .frame(width: 16, height: 16)
+            .frame(width: 20, height: 20)
             Text(pressing ? "Bırakmayın…" : "Durdurmak için basılı tut")
-                .font(.system(size: 13, weight: .bold))
+                .font(.system(size: 15, weight: .bold))
         }
         .padding(.horizontal, 12)
         .frame(height: ControlSize.header)

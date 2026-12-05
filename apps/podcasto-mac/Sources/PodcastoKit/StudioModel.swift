@@ -39,6 +39,8 @@ public final class StudioModel: ObservableObject {
     @Published public private(set) var meters: [MeterReading] = []
     @Published public private(set) var status: RecorderStatus?
     @Published public private(set) var markers: [MarkerInfo] = []
+    /// The take's last five minutes, a lane per channel and per guest.
+    @Published public private(set) var history = LevelHistory()
     @Published public private(set) var sessionDir: URL?
     @Published public private(set) var recordingDevice = ""
     @Published public private(set) var interrupted: [SessionInfo] = []
@@ -67,7 +69,8 @@ public final class StudioModel: ObservableObject {
     private let makeCamera: () -> any VideoRecorderAPI
     private var rig: [RigCamera] = []
     /// The studio page is on screen (and the app in front): the preview may run.
-    private var previewShown = false
+    /// The studio page is in front and may show the cameras.
+    public private(set) var previewShown = false
     /// Layout cameras opened for the preview, by camera ID; the take records with them.
     private var previewers: [String: any VideoRecorderAPI] = [:]
     @Published private var previewPlan: [PlannedCamera] = []
@@ -280,8 +283,12 @@ public final class StudioModel: ObservableObject {
 
     // MARK: Recording
 
+    /// True while this Mac is a guest in someone else's room: that host runs the take,
+    /// so this Mac does not start one of its own.
+    @Published public var guestSessionActive = false
+
     public func start(now: Date) {
-        guard phase == .idle else { return }
+        guard phase == .idle, !guestSessionActive else { return }
         errorMessage = nil
         notice = nil
         if recordChannels.count == channelCount, channelCount > 0, !recordChannels.contains(true) {
@@ -307,6 +314,7 @@ public final class StudioModel: ObservableObject {
             ballistics = Array(repeating: MeterBallistics(), count: info.channels)
             meters = Array(repeating: MeterReading(), count: info.channels)
             markers = []
+            history.reset()
             status = nil
             lastTick = now
             activity = ProcessInfo.processInfo.beginActivity(
@@ -332,6 +340,21 @@ public final class StudioModel: ObservableObject {
     }
 
     /// Polls the recorder (call ~20 times a second while recording).
+    /// The channel's name for people: its label, else "Kanal N".
+    public func channelTitle(_ index: Int) -> String {
+        let label = index < labels.count ? labels[index].trimmingCharacters(in: .whitespaces) : ""
+        return label.isEmpty ? "Kanal \(index + 1)" : label
+    }
+
+    /// Adds this moment to `history`: this Mac's channels, then the guests' live levels
+    /// (linear peaks). Called on every poll while the take runs.
+    public func recordHistory(guests: [(name: String, level: Float)]) {
+        guard phase == .recording, let s = status else { return }
+        let channels = meters.indices.map { (name: channelTitle($0), level: LevelScale.fraction(dB: meters[$0].level)) }
+        let others = guests.map { (name: $0.name, level: LevelScale.fraction(peak: $0.level)) }
+        history.push(channels + others, at: Double(s.timelineFrames) / Double(sampleRate))
+    }
+
     public func tick(now: Date) {
         guard phase == .recording, let session else { return }
         let dt = lastTick.map { max(0, now.timeIntervalSince($0)) } ?? 0
@@ -416,8 +439,11 @@ public final class StudioModel: ObservableObject {
     }
 
     /// False when every camera is left out: the take is audio-only.
-    private var takeRecordsVideo: Bool {
-        layout.usesCameras(labels: labels) ? !recordedCameras.isEmpty : isCameraRecorded("single")
+    public var takeRecordsVideo: Bool { recordedCameraCount > 0 }
+
+    /// How many cameras the next take records (video quality aside).
+    public var recordedCameraCount: Int {
+        layout.usesCameras(labels: labels) ? recordedCameras.count : (isCameraRecorded("single") ? 1 : 0)
     }
 
     /// "Görüntüyü aç" on the studio page: video at 1080p unless a quality is already chosen.
