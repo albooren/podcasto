@@ -8,4 +8,5 @@ publish.workspace = true
 
 [dependencies]
 mach2 = "0.8"
+rtrb = "0.4"
 thiserror = "2"
