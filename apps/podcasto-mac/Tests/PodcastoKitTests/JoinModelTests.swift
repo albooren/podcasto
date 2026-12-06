@@ -173,4 +173,16 @@ final class JoinModelTests: XCTestCase {
         XCTAssertFalse(model.hasPendingTransfer)
         XCTAssertTrue(model.leave())
     }
+
+    func testOwnMeterFallsSlowlyWhenATickBringsNoNewSound() {
+        model.startPreview()
+        audio.peak = 0.5
+        model.tick()
+        XCTAssertEqual(model.inputLevel, 0.5)
+        audio.peak = 0
+        model.tick()
+        XCTAssertEqual(model.inputLevel, 0.4, accuracy: 0.0001, "no audio block arrived since the last tick; the meter must not blink to silence")
+        for _ in 0..<40 { model.tick() }
+        XCTAssertEqual(model.inputLevel, 0, "real silence still reaches zero")
+    }
 }
