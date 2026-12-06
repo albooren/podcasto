@@ -385,8 +385,15 @@ public final class JoinModel: ObservableObject {
         return [host] + others
     }
 
+    /// The own meter falls like everyone else's (`PeerLevels`): an audio block comes less often
+    /// than the 50 ms tick, so a tick without one must not read as silence.
+    private func held(_ peak: Float) -> Float {
+        let level = max(peak, inputLevel * PeerLevels.fall)
+        return level >= PeerLevels.floor ? level : 0
+    }
+
     public func tick() {
-        if let preview { inputLevel = preview.takeInputPeak() }
+        if let preview { inputLevel = held(preview.takeInputPeak()) }
         guard let room else { return }
         let poll: GuestPoll
         do {
@@ -442,7 +449,7 @@ public final class JoinModel: ObservableObject {
         hasPendingTransfer = poll.pending
         if let id = poll.participantId { ownId = id }
         if phase == .inCall, let audio {
-            inputLevel = audio.takeInputPeak()
+            inputLevel = held(audio.takeInputPeak())
             peerLevels.update(audio.takePeerPeaks())
         }
         peers = phase == .inCall ? makePeers() : []
