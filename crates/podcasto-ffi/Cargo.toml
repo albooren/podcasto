@@ -14,7 +14,7 @@ crate-type = ["staticlib", "rlib"]
 [dependencies]
 merge = { path = "../merge" }
 recorder = { path = "../recorder" }
-room = { version = "0.4.0", path = "../room" }
+room = { version = "0.4.1", path = "../room" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
