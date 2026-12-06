@@ -6,7 +6,7 @@ members = ["crates/recorder", "crates/room", "crates/merge", "crates/podcasto-ff
 edition = "2024"
 # Verified: 1.89.0 passes `cargo test --locked`; 1.88 lacks stable `File::try_lock`.
 rust-version = "1.89"
-version = "0.3.0"
+version = "0.4.0"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/albooren/podcasto"
 publish = false
